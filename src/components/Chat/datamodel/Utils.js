@@ -362,6 +362,18 @@ const COMPOSER_LOCKING_TEMPLATE_TYPES = new Set([
   InteractiveMessageType.RESHIP_CASE_CREATION,
 ]);
 
+// Agentic CX OrderMenu / CaseMenu arrive as a MultiPart (text + carousel) that
+// is only split into separate bubbles at render time, so the carousel inside
+// must be detected here for the composer to lock.
+const MULTI_PART_COMPOSER_LOCKING_TYPES = new Set([
+  InteractiveMessageType.ORDER_CAROUSEL,
+  InteractiveMessageType.CASE_CAROUSEL,
+]);
+function isMultiPartWithLockingElement(parsed) {
+  const elements = parsed.data && parsed.data.content && parsed.data.content.elements;
+  return Array.isArray(elements) &&
+    elements.some((element) => element && MULTI_PART_COMPOSER_LOCKING_TYPES.has(element.templateType));
+}
 // Returns true when the latest transcript item is a selection-UI interactive
 // message whose CTA buttons are the only way to respond — locking free-text
 // input until the customer clicks one (or a new bot message arrives).
@@ -374,7 +386,12 @@ function isPendingComposerLockMessage(message) {
       return false;
     }
     const parsed = safeParseInteractiveMessageJSON(message.content.data);
-    if (!parsed || !COMPOSER_LOCKING_TEMPLATE_TYPES.has(parsed.templateType)) {
+    if (!parsed) {
+      return false;
+    }
+    const isLockingTemplate = COMPOSER_LOCKING_TEMPLATE_TYPES.has(parsed.templateType) ||
+      (parsed.templateType === InteractiveMessageType.MULTI_PART && isMultiPartWithLockingElement(parsed));
+    if (!isLockingTemplate) {
       return false;
     }
     return (
@@ -435,6 +452,105 @@ function isEnableFileUploadIconMessage(item) {
     return false;
   }
 }
+//Simple escaltion modality parsing--
+function isSimpleEscalationMessage(item) {
+  try {
+    if (!item || !item.content || typeof item.content.data !== "string") return false;
+    const parsed = JSON.parse(item.content.data);
+    if (!parsed || parsed.templateType !== "TouchpointModality") return false;
+    const modalities =
+      parsed.data &&
+      parsed.data.content &&
+      parsed.data.content.modalityPayload &&
+      parsed.data.content.modalityPayload.modalities;
+    if (!modalities || typeof modalities !== "object") return false;
+    return Object.keys(modalities).some((key) => key.split("/")[0] === "SimpleEscalation");
+  } catch (e) {
+    return false;
+  }
+}
+//Feedback modality parsing--
+function isFeedbackChatMessage(item) {
+  try {
+    if (!item || !item.content || typeof item.content.data !== "string") return false;
+    const parsed = JSON.parse(item.content.data);
+    if (!parsed || parsed.templateType !== "TouchpointModality") return false;
+    const modalities =
+      parsed.data &&
+      parsed.data.content &&
+      parsed.data.content.modalityPayload &&
+      parsed.data.content.modalityPayload.modalities;
+    if (!modalities || typeof modalities !== "object") return false;
+    return Object.keys(modalities).some((key) => key.split("/")[0] === "FeedbackChat");
+  } catch (e) {
+    return false;
+  }
+}
+
+function createLocalIncomingNotice(text, refItem) {
+  const lastSentTime =
+    refItem && refItem.transportDetails && typeof refItem.transportDetails.sentTime === "number"
+      ? refItem.transportDetails.sentTime
+      : 0;
+  return {
+    id: `local-notice-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    type: PARTICIPANT_MESSAGE,
+    version: 0,
+    content: {
+      type: ContentType.MESSAGE_CONTENT_TYPE.TEXT_PLAIN,
+      data: text,
+    },
+    participantRole: "BOT",
+    displayName: "BOT",
+    participantId: "local-notice",
+    transportDetails: {
+      direction: Direction.Incoming,
+      sentTime: Math.max(Date.now() / 1000, lastSentTime + 0.001),
+      status: Status.SendSuccess,
+    },
+    isLocalNotice: true,
+  };
+}
+
+function hasSimpleEscalationMessage(transcript) {
+  if (!Array.isArray(transcript)) return false;
+  return transcript.some(function(item) {
+    try {
+      if (!item || !item.content || typeof item.content.data !== "string") return false;
+      const parsed = JSON.parse(item.content.data);
+      if (!parsed || parsed.templateType !== "TouchpointModality") return false;
+      const modalities =
+        parsed.data &&
+        parsed.data.content &&
+        parsed.data.content.modalityPayload &&
+        parsed.data.content.modalityPayload.modalities;
+      if (!modalities || typeof modalities !== "object") return false;
+      return Object.keys(modalities).some((key) => key.split("/")[0] === "SimpleEscalation");
+    } catch (e) {
+      return false;
+    }
+  });
+}
+
+function hasFeedbackChatMessage(transcript) {
+  if (!Array.isArray(transcript)) return false;
+  return transcript.some(function(item) {
+    try {
+      if (!item || !item.content || typeof item.content.data !== "string") return false;
+      const parsed = JSON.parse(item.content.data);
+      if (!parsed || parsed.templateType !== "TouchpointModality") return false;
+      const modalities =
+        parsed.data &&
+        parsed.data.content &&
+        parsed.data.content.modalityPayload &&
+        parsed.data.content.modalityPayload.modalities;
+      if (!modalities || typeof modalities !== "object") return false;
+      return Object.keys(modalities).some((key) => key.split("/")[0] === "FeedbackChat");
+    } catch (e) {
+      return false;
+    }
+  });
+}
 
 var modelUtils = {
   createItemFromIncoming: createItemFromIncoming,
@@ -458,6 +574,11 @@ var modelUtils = {
   isAttachmentExpectedMessage: isAttachmentExpectedMessage,
   hasEnableFileUploadIconMessage: hasEnableFileUploadIconMessage,
   isEnableFileUploadIconMessage: isEnableFileUploadIconMessage,
+  hasSimpleEscalationMessage: hasSimpleEscalationMessage,
+  hasFeedbackChatMessage: hasFeedbackChatMessage,
+  isFeedbackChatMessage: isFeedbackChatMessage,
+  createLocalIncomingNotice: createLocalIncomingNotice,
+  isSimpleEscalationMessage: isSimpleEscalationMessage,
 };
 
 export {modelUtils};

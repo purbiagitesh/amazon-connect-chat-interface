@@ -61,23 +61,24 @@ const INACTIVITY_TIMER_TRIGGER_KEY = "start_90_seconds_timer";
 const INACTIVITY_TIMER_MS = 90 * 1000; // TODO: change back to 90 * 1000 before shipping
 const INACTIVITY_TIMER_SILENT_MESSAGE = "Customer Did Not Respond For 90 Seconds";
 
-// ─── NUC05 follow-up timer (customer stopped responding) ───
-// Unlike every trigger above, this one is deliberately UNCONDITIONAL - not
-// gated behind a marker string from the flow. It (re)starts on every real
-// incoming message/attachment from the other side (see _handleIncomingData)
-// and is cancelled the moment the customer replies (see
-// addOutgoingMessage/addOutgoingAttachment's _clearNuc05Timers() calls).
-// Stage 1 waits NUC05_REPROMPT_DELAY_MS for a reply; if none arrives,
-// stage 2 waits a further NUC05_FOLLOWUP_DELAY_MS before silently sending
-// NUC05_TIMEOUT_SILENT_MESSAGE so the flow can continue into the NUC05
-// Follow Up Flow. Two things are deliberately NOT done yet, pending future
-// work: (1) the re-prompt between stage 1 and 2 (re-showing the last
-// message) - that will only apply conditionally, based on a specific
-// string in the message, which isn't implemented yet, so stage 1 elapsing
-// just silently starts stage 2; and (2) disconnecting the chat - this
-// timer only ever sends the silent message, nothing else. Paused (along
-// with the inactivity timer) while an EnableFileUpload prompt is the latest
-// incoming message - see UPLOAD_REPROMPT_DELAY_MS below.
+// ─── Global inactivity timer (all messages except EnableFileUpload / SimpleEscalation / FeedbackChat) ───
+// Stage 1: wait GLOBAL_REPROMPT_DELAY_MS (90s) → re-prompt locally (no "Sorry" text).
+// Stage 2: wait GLOBAL_FOLLOWUP_DELAY_MS (30s) → send NUC05_TIMEOUT_SILENT_MESSAGE silently
+// to the bot so the ACXD flow can route into the NUC05 Follow Up Flow. No client-side disconnect.
+const GLOBAL_REPROMPT_DELAY_MS = 90 * 1000;
+const GLOBAL_FOLLOWUP_DELAY_MS = 30 * 1000;
+
+// ─── NUC04 inactivity timer (SimpleEscalation modality) ───
+// Triggered when a SimpleEscalation modality arrives (see _handleIncomingData).
+// Stage 1: wait NUC04_REPROMPT_DELAY_MS (90s) → re-prompt the message locally.
+// Stage 2: wait NUC04_FOLLOWUP_DELAY_MS (30s) → show goodbye notice + end chat.
+const NUC04_REPROMPT_DELAY_MS = 90 * 1000;
+const NUC04_FOLLOWUP_DELAY_MS = 30 * 1000;
+
+// ─── NUC05 follow-up timer (FeedbackChat modality) ───
+// Triggered when a FeedbackChat modality arrives (see _handleIncomingData).
+// Stage 1: wait NUC05_REPROMPT_DELAY_MS (90s) → show "Sorry" notice + re-prompt.
+// Stage 2: wait NUC05_FOLLOWUP_DELAY_MS (30s) → show goodbye notice + end chat.
 const NUC05_REPROMPT_DELAY_MS = 90 * 1000;
 const NUC05_FOLLOWUP_DELAY_MS = 30 * 1000;
 const NUC05_TIMEOUT_SILENT_MESSAGE = "timeout_trigger_nuc05_flow";
@@ -333,8 +334,16 @@ class ChatSession {
   // See INACTIVITY_TIMER_TRIGGER_KEY above - null whenever no inactivity
   // countdown is currently running.
   _inactivityTimer = null;
+  // See GLOBAL_REPROMPT_DELAY_MS above - stage 1 (90s) and stage 2 (30s)
+  // timers for the global inactivity rule; each null whenever not running.
+  _globalRepromptTimer = null;
+  _globalFollowUpTimer = null;
+  // See NUC04_REPROMPT_DELAY_MS above - stage 1 (90s) and stage 2 (30s)
+  // timers for SimpleEscalation; each null whenever not currently running.
+  _nuc04RepromptTimer = null;
+  _nuc04FollowUpTimer = null;
   // See NUC05_REPROMPT_DELAY_MS above - stage 1 (90s) and stage 2 (30s)
-  // timers; each null whenever not currently running.
+  // timers for FeedbackChat; each null whenever not currently running.
   _nuc05RepromptTimer = null;
   _nuc05FollowUpTimer = null;
   // See UPLOAD_REPROMPT_DELAY_MS above - stage 1 (5min) and stage 2 (30s)
@@ -434,6 +443,8 @@ class ChatSession {
     this._stopAuthPolling();
     this._clearAuthPromptTimer();
     this._clearInactivityTimer();
+    this._clearGlobalTimers();
+    this._clearNuc04Timers();
     this._clearNuc05Timers();
     this._clearUploadWaitTimers();
     await this.client.disconnect();
@@ -444,6 +455,25 @@ class ChatSession {
 
   closeChat() {
     this._triggerEvent("chat-closed");
+  }
+
+  // Disconnects the chat and sets DISCONNECTED status (which hides the
+  // composer input) but does NOT fire "chat-closed", so the panel stays
+  // open and the customer can still read the transcript. Used by the NUC04/
+  // NUC05 inactivity goodbye flow: the goodbye message is shown first, then
+  // this is called — panel remains visible with the full conversation history.
+  async _disconnectKeepingPanelOpen() {
+    this._stopAuthPolling();
+    this._clearAuthPromptTimer();
+    this._clearInactivityTimer();
+    this._clearGlobalTimers();
+    this._clearNuc04Timers();
+    this._clearNuc05Timers();
+    this._clearUploadWaitTimers();
+    await this.client.disconnect();
+    this._updateContactStatus(CONTACT_STATUS.DISCONNECTED);
+    this._triggerEvent("chat-disconnected");
+    // Deliberately omits "chat-closed" — panel stays open.
   }
 
   // Guards the three SendEvent-based calls below: ChatMessage.js's InView
@@ -536,6 +566,8 @@ class ChatSession {
     // follow-up timer (see NUC05_REPROMPT_DELAY_MS above).
     this._clearAuthPromptTimer();
     this._clearInactivityTimer();
+    this._clearGlobalTimers();
+    this._clearNuc04Timers();
     this._clearNuc05Timers();
     this._clearUploadWaitTimers();
     const message = this.alterOutgoingMessageForViewsIfRequired(data);
@@ -574,6 +606,8 @@ class ChatSession {
     // customer responding on their own too.
     this._clearAuthPromptTimer();
     this._clearInactivityTimer();
+    this._clearGlobalTimers();
+    this._clearNuc04Timers();
     this._clearNuc05Timers();
     this._clearUploadWaitTimers();
     const transcriptItem = modelUtils.createOutgoingTranscriptItem(ATTACHMENT_MESSAGE, attachment, this.thisParticipant);
@@ -864,20 +898,32 @@ class ChatSession {
       if (transportDetails.direction === Direction.Incoming) {
         this._triggerEvent("incoming-message", data);
         if (modelUtils.isTypeMessageOrAttachment(type)) {
-          // NUC05 follow-up timer - restarts on every real incoming
-          // message/attachment, deliberately unconditional (see
-          // NUC05_REPROMPT_DELAY_MS above), not restricted to Agent/
-          // Customer roles like the delivered-receipt check below, since a
-          // bot/Lex message waiting on a reply is exactly the case this is
-          // for. An EnableFileUpload prompt swaps in the longer image-upload
-          // wait instead (see UPLOAD_REPROMPT_DELAY_MS above).
+          // Inactivity timer routing:
+          //  EnableFileUpload  → upload-wait timer (see UPLOAD_REPROMPT_DELAY_MS)
+          //  SimpleEscalation  → NUC04: 90s re-prompt, 30s goodbye + disconnect
+          //  FeedbackChat      → NUC05: 90s "Sorry" + re-prompt, 30s goodbye + disconnect
+          //  Everything else   → Global: 90s re-prompt, 30s silent NUC05 trigger to bot
           if (modelUtils.isEnableFileUploadIconMessage(item)) {
             this._clearInactivityTimer();
+            this._clearGlobalTimers();
+            this._clearNuc04Timers();
             this._clearNuc05Timers();
             this._startUploadWaitTimer(item);
+          } else if (modelUtils.isSimpleEscalationMessage(item)) {
+            this._clearUploadWaitTimers();
+            this._clearGlobalTimers();
+            this._clearNuc05Timers();
+            this._startNuc04Timer(item);
+          } else if (modelUtils.isFeedbackChatMessage(item)) {
+            this._clearUploadWaitTimers();
+            this._clearGlobalTimers();
+            this._clearNuc04Timers();
+            this._startNuc05Timer(item);
           } else {
             this._clearUploadWaitTimers();
-            this._startNuc05Timer(item.id);
+            this._clearNuc04Timers();
+            this._clearNuc05Timers();
+            this._startGlobalRepromptTimer(item);
           }
         }
         if (modelUtils.isTypeMessageOrAttachment(type) && modelUtils.isParticipantAgentOrCustomer(participantRole)) {
@@ -1089,29 +1135,58 @@ class ChatSession {
     }
   }
 
-  // ─── NUC05 follow-up timer ───
-  // See NUC05_REPROMPT_DELAY_MS above. Starts stage 1 (90s) fresh on every
-  // call - never runs two stage-1 countdowns at once.
-  _startNuc05Timer(triggerItemId) {
+  // ─── NUC05 follow-up timer (FeedbackChat inactivity flow) ───
+  // Triggered only when a FeedbackChat modality arrives (see _handleIncomingData).
+  // Stage 1: waits NUC05_REPROMPT_DELAY_MS (90s), then shows "Sorry" notice + re-prompts.
+  // Stage 2: waits NUC05_FOLLOWUP_DELAY_MS (30s), then shows goodbye notice + ends chat.
+  _startNuc05Timer(triggerItem) {
     this._clearNuc05Timers();
     this._nuc05RepromptTimer = setTimeout(() => {
       this._nuc05RepromptTimer = null;
-      this._handleNuc05Reprompt(triggerItemId);
+      this._handleNuc05Reprompt(triggerItem);
     }, NUC05_REPROMPT_DELAY_MS);
     if (typeof this._nuc05RepromptTimer.unref === "function") {
       this._nuc05RepromptTimer.unref();
     }
   }
 
-  // Stage 1 (90s) elapsed with no reply. Re-prompting the customer (re-
-  // showing the last message) is intentionally NOT done here yet - per
-  // current requirements that will only apply conditionally, based on a
-  // specific string in the message, which isn't implemented yet. For now
-  // this just silently starts stage 2 (the final 30s countdown).
-  _handleNuc05Reprompt(triggerItemId) {
+  // Stage 1 (90s) elapsed with no reply: inject "Sorry" notice + re-show the
+  // FeedbackChat message locally, then start stage 2 (30s).
+  _handleNuc05Reprompt(triggerItem) {
+    const triggerItemId = triggerItem.repromptOfItemId || triggerItem.id;
+
+    const sorryNotice = modelUtils.createLocalIncomingNotice(
+      "Sorry, I didn't get your response.",
+      this.transcript[this.transcript.length - 1]
+    );
+    this._addItemsToTranscript([sorryNotice]);
+
+    const lastItem = this.transcript[this.transcript.length - 1];
+    const lastSentTime =
+      lastItem && lastItem.transportDetails && typeof lastItem.transportDetails.sentTime === "number"
+        ? lastItem.transportDetails.sentTime
+        : 0;
+    const repromptItem = {
+      ...triggerItem,
+      id: `${triggerItemId}-reprompt-${Date.now()}`,
+      repromptOfItemId: triggerItemId,
+      sourceItemId: triggerItemId,
+      isLocalNotice: true,
+      transportDetails: {
+        ...triggerItem.transportDetails,
+        sentTime: Math.max(Date.now() / 1000, lastSentTime + 0.001),
+      },
+    };
+    this._addItemsToTranscript([repromptItem]);
+
     this._nuc05FollowUpTimer = setTimeout(() => {
       this._nuc05FollowUpTimer = null;
-      this._sendSilentMessageToBot(NUC05_TIMEOUT_SILENT_MESSAGE, this._silentMessageLockKey(`nuc05_timeout_${triggerItemId}`));
+      const goodbyeNotice = modelUtils.createLocalIncomingNotice(
+        "Thank you for connecting with us today.",
+        this.transcript[this.transcript.length - 1]
+      );
+      this._addItemsToTranscript([goodbyeNotice]);
+      setTimeout(() => this._disconnectKeepingPanelOpen(), 1000);
     }, NUC05_FOLLOWUP_DELAY_MS);
     if (typeof this._nuc05FollowUpTimer.unref === "function") {
       this._nuc05FollowUpTimer.unref();
@@ -1129,6 +1204,126 @@ class ChatSession {
     }
   }
 
+  // ─── NUC04 inactivity timer (SimpleEscalation modality) ───
+  // Stage 1: waits 90s, then re-prompts the original message locally (no "Sorry" text).
+  // Stage 2: waits 30s, then shows goodbye notice and ends the chat.
+  _startNuc04Timer(triggerItem) {
+    this._clearNuc04Timers();
+    this._nuc04RepromptTimer = setTimeout(() => {
+      this._nuc04RepromptTimer = null;
+      this._handleNuc04Reprompt(triggerItem);
+    }, NUC04_REPROMPT_DELAY_MS);
+    if (typeof this._nuc04RepromptTimer.unref === "function") {
+      this._nuc04RepromptTimer.unref();
+    }
+  }
+
+  // Stage 1 (90s) elapsed: re-show the SimpleEscalation message locally (no
+  // "Sorry" notice — NUC04 spec only asks for a re-prompt), then start stage 2.
+  _handleNuc04Reprompt(triggerItem) {
+    const triggerItemId = triggerItem.repromptOfItemId || triggerItem.id;
+    const lastItem = this.transcript[this.transcript.length - 1];
+    const lastSentTime =
+      lastItem && lastItem.transportDetails && typeof lastItem.transportDetails.sentTime === "number"
+        ? lastItem.transportDetails.sentTime
+        : 0;
+    const repromptItem = {
+      ...triggerItem,
+      id: `${triggerItemId}-nuc04reprompt-${Date.now()}`,
+      repromptOfItemId: triggerItemId,
+      sourceItemId: triggerItemId,
+      isLocalNotice: true,
+      transportDetails: {
+        ...triggerItem.transportDetails,
+        sentTime: Math.max(Date.now() / 1000, lastSentTime + 0.001),
+      },
+    };
+    this._addItemsToTranscript([repromptItem]);
+
+    this._nuc04FollowUpTimer = setTimeout(() => {
+      this._nuc04FollowUpTimer = null;
+      const goodbyeNotice = modelUtils.createLocalIncomingNotice(
+        "Thank you for connecting with us today.",
+        this.transcript[this.transcript.length - 1]
+      );
+      this._addItemsToTranscript([goodbyeNotice]);
+      setTimeout(() => this._disconnectKeepingPanelOpen(), 1000);
+    }, NUC04_FOLLOWUP_DELAY_MS);
+    if (typeof this._nuc04FollowUpTimer.unref === "function") {
+      this._nuc04FollowUpTimer.unref();
+    }
+  }
+
+  _clearNuc04Timers() {
+    if (this._nuc04RepromptTimer) {
+      clearTimeout(this._nuc04RepromptTimer);
+      this._nuc04RepromptTimer = null;
+    }
+    if (this._nuc04FollowUpTimer) {
+      clearTimeout(this._nuc04FollowUpTimer);
+      this._nuc04FollowUpTimer = null;
+    }
+  }
+
+  // ─── Global inactivity timer (all messages except EnableFileUpload / SimpleEscalation / FeedbackChat) ───
+  // Stage 1: waits 90s, then re-shows the same trigger message locally (no "Sorry" text).
+  // Stage 2: waits 30s, then sends NUC05_TIMEOUT_SILENT_MESSAGE silently to the bot.
+  // No client-side disconnect — the bot/ACXD flow handles ending the contact.
+  _startGlobalRepromptTimer(triggerItem) {
+    this._clearGlobalTimers();
+    this._globalRepromptTimer = setTimeout(() => {
+      this._globalRepromptTimer = null;
+      this._handleGlobalReprompt(triggerItem);
+    }, GLOBAL_REPROMPT_DELAY_MS);
+    if (typeof this._globalRepromptTimer.unref === "function") {
+      this._globalRepromptTimer.unref();
+    }
+  }
+
+  // Stage 1 (90s) elapsed: re-show the trigger message locally, then start stage 2 (30s).
+  _handleGlobalReprompt(triggerItem) {
+    const triggerItemId = triggerItem.repromptOfItemId || triggerItem.id;
+    const lastItem = this.transcript[this.transcript.length - 1];
+    const lastSentTime =
+      lastItem && lastItem.transportDetails && typeof lastItem.transportDetails.sentTime === "number"
+        ? lastItem.transportDetails.sentTime
+        : 0;
+    const repromptItem = {
+      ...triggerItem,
+      id: `${triggerItemId}-globalreprompt-${Date.now()}`,
+      repromptOfItemId: triggerItemId,
+      sourceItemId: triggerItemId,
+      isLocalNotice: true,
+      transportDetails: {
+        ...triggerItem.transportDetails,
+        sentTime: Math.max(Date.now() / 1000, lastSentTime + 0.001),
+      },
+    };
+    this._addItemsToTranscript([repromptItem]);
+
+    this._globalFollowUpTimer = setTimeout(() => {
+      this._globalFollowUpTimer = null;
+      this._sendSilentMessageToBot(
+        NUC05_TIMEOUT_SILENT_MESSAGE,
+        this._silentMessageLockKey(`global_nuc05_timeout_${triggerItemId}`)
+      );
+    }, GLOBAL_FOLLOWUP_DELAY_MS);
+    if (typeof this._globalFollowUpTimer.unref === "function") {
+      this._globalFollowUpTimer.unref();
+    }
+  }
+
+  _clearGlobalTimers() {
+    if (this._globalRepromptTimer) {
+      clearTimeout(this._globalRepromptTimer);
+      this._globalRepromptTimer = null;
+    }
+    if (this._globalFollowUpTimer) {
+      clearTimeout(this._globalFollowUpTimer);
+      this._globalFollowUpTimer = null;
+    }
+  }
+
   // See NUC05_ATTACHMENT_REJECTION_SILENT_MESSAGE above. `isLive` is true
   // only when the rejection just arrived over the websocket in this page
   // load; history loads only record the lockout so a reload never re-sends.
@@ -1143,6 +1338,8 @@ class ChatSession {
     if (!isLive) {
       return false;
     }
+    this._clearGlobalTimers();
+    this._clearNuc04Timers();
     this._clearNuc05Timers();
     this._clearUploadWaitTimers();
     this._sendSilentMessageToBot(
@@ -1283,6 +1480,8 @@ class ChatSession {
   // future one-off send isn't forced to invent a key it doesn't need.
   _sendSilentMessageToBot(text, lockKey) {
     const send = () => {
+      this.logger && this.logger.info(`[SilentMessage] Sending to bot: "${text}"`);
+      console.log(`[SilentMessage] Sending to bot: "${text}"`);
       this.client.sendMessage({data: text, type: ContentType.MESSAGE_CONTENT_TYPE.TEXT_PLAIN})
         .catch((e) => {
           this.logger && this.logger.error("Failed to send silent message to bot.", e);
@@ -1612,6 +1811,8 @@ class ChatSession {
     this._stopAuthPolling();
     this._clearAuthPromptTimer();
     this._clearInactivityTimer();
+    this._clearGlobalTimers();
+    this._clearNuc04Timers();
     this._clearNuc05Timers();
     this._clearUploadWaitTimers();
     this._updateContactStatus(CONTACT_STATUS.ENDED);

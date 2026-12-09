@@ -194,6 +194,9 @@ const MODALITY_PARENT_KEYS = [
   // ACXD-triggered prompt to enable the file upload icon in the composer
   // Key arrives as "EnableFileUpload/en-US"; locale suffix is stripped at lookup time
   "EnableFileUpload",
+  // Silent detection modalities — message rendered as plain text bubble; no UI action here
+  "SimpleEscalation",
+  "FeedbackChat",
 ];
 
 // Supported child data-array keys inside each parent modality object (used for validation)
@@ -201,6 +204,7 @@ const MODALITY_CHILD_KEYS = [
   "cases",
   "options",
   "orders",
+  "option",
   "products",
 ];
 
@@ -344,6 +348,32 @@ const MODALITY_CONFIG_MAP = {
       ],
     }),
   },
+  // SimpleEscalation: silent detection modality — render message as plain text bubble only.
+  // Detection exposed via hasSimpleEscalationMessage() in Utils.js for future UI actions.
+  SimpleEscalation: {
+    templateType: "MultiPart",
+    toContent: (modality, parsed) => ({
+      elements: [
+        {
+          templateType: "Text",
+          data: { content: { title: parsed.data.content.modalityPayload.message } },
+        },
+      ],
+    }),
+  },
+  // FeedbackChat: silent detection modality — render message as plain text bubble only.
+  // Detection exposed via hasFeedbackChatMessage() in Utils.js for future UI actions.
+  FeedbackChat: {
+    templateType: "MultiPart",
+    toContent: (modality, parsed) => ({
+      elements: [
+        {
+          templateType: "Text",
+          data: { content: { title: parsed.data.content.modalityPayload.message } },
+        },
+      ],
+    }),
+  },
   OrderMenu: {
     templateType: "MultiPart",
     toContent: (modality, parsed) => ({
@@ -455,9 +485,19 @@ function normalizeTouchpointModality(parsed) {
 
   // Step 1: find the raw modality key whose normalized form (locale suffix stripped)
   // matches a configured parent key. "YesNoGenNode/en-US" → base "YesNoGenNode".
-  const rawParentKey = Object.keys(modalities).find((rawKey) =>
-    MODALITY_PARENT_KEYS.includes(rawKey.split("/")[0])
-  );
+  //
+  // FeedbackChat and SimpleEscalation are silent-detection-only modalities: they
+  // may arrive alongside a visual companion (e.g. StackedMenu) in the same payload.
+  // Always prefer the visual key for rendering; fall back to the silent key only
+  // when it is the sole modality present (solo payload → renders as text bubble).
+  const rawParentKey =
+    Object.keys(modalities).find((rawKey) => {
+      const base = rawKey.split("/")[0];
+      return MODALITY_PARENT_KEYS.includes(base) && base !== "FeedbackChat" && base !== "SimpleEscalation";
+    }) ||
+    Object.keys(modalities).find((rawKey) =>
+      MODALITY_PARENT_KEYS.includes(rawKey.split("/")[0])
+    );
   if (!rawParentKey) {
     console.warn("[ModalityParser] No supported parent key found in modalities:", Object.keys(modalities));
     return parsed;
