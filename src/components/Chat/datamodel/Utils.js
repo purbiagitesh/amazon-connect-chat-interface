@@ -180,39 +180,96 @@ function isRejectedAttachmentMessage(itemDetails) {
   return !!attachment && attachment.Status === AttachmentStatus.REJECTED;
 }
 
-// Decides whether the composer should keep the paperclip open for another
-// try after a rejected upload. Returns true while the newest outgoing
-// attachment in the transcript is a rejection AND the customer still has
-// re-upload attempts left (rejections so far <= maxReuploadAttempts). A
-// later compliant upload makes the newest attachment a non-rejection, which
-// closes this again on its own; burning through the allowed re-attempts
-// keeps it closed. A no-op (returns false) for any transcript with no
-// rejected attachment, so existing attachment behaviour is unchanged.
-function shouldAllowAttachmentReupload(transcript, maxReuploadAttempts) {
-  if (!Array.isArray(transcript)) {
-    return false;
+// Outgoing attachments sent within this many seconds of each other came from
+// the same composer send (one multi-file selection) and count as ONE upload
+// attempt - mirrors ChatTranscriptor's MEDIA_ATTACHMENT_GROUP_MAX_GAP_SECONDS,
+// which renders them as one bubble with one rejection notice.
+const ATTACHMENT_SEND_MAX_GAP_SECONDS = 10;
+
+function isOutgoingAttachmentItem(item) {
+  return !!item &&
+    item.type === ATTACHMENT_MESSAGE &&
+    !!item.transportDetails &&
+    item.transportDetails.direction === Direction.Outgoing;
+}
+
+function isSameAttachmentSend(earlierItem, laterItem) {
+  const earlier = earlierItem.transportDetails.sentTime;
+  const later = laterItem.transportDetails.sentTime;
+  if (typeof earlier !== "number" || typeof later !== "number" || isNaN(earlier) || isNaN(later)) {
+    return true;
   }
-  let rejectedCount = 0;
-  let newestOutgoingAttachmentRejected = false;
-  let sawOutgoingAttachment = false;
+  return Math.abs(later - earlier) <= ATTACHMENT_SEND_MAX_GAP_SECONDS;
+}
+
+// Walks the transcript's outgoing upload attempts (see
+// ATTACHMENT_SEND_MAX_GAP_SECONDS) and reports:
+// - newestAttemptRejected: the customer's latest upload attempt was blocked.
+// - lockedOut: the customer's initial upload plus maxReuploadAttempts
+//   re-uploads were ALL blocked in a row, so uploading is closed and the
+//   chat moves on to the NUC05 Follow Up Flow (see ChatSession's
+//   _checkForAttachmentRejectionLimit). A compliant upload resets the run.
+//   A later bot step that explicitly asks for a file again (EnableFileUpload
+//   modality or attachmentExpected) lifts the lockout and starts a fresh run.
+// - lockoutAttemptId: stable id (first item) of the attempt that caused the
+//   current lockout, null when not locked out.
+function getAttachmentRejectionState(transcript, maxReuploadAttempts) {
+  const state = {newestAttemptRejected: false, lockedOut: false, lockoutAttemptId: null};
+  if (!Array.isArray(transcript)) {
+    return state;
+  }
+  let consecutiveRejections = 0;
+  let attempt = null;
+  const closeAttempt = () => {
+    if (!attempt) {
+      return;
+    }
+    state.newestAttemptRejected = attempt.rejected;
+    if (!attempt.rejected) {
+      consecutiveRejections = 0;
+    } else if (++consecutiveRejections > maxReuploadAttempts) {
+      state.lockedOut = true;
+      state.lockoutAttemptId = attempt.firstItem.id;
+      consecutiveRejections = 0;
+    }
+    attempt = null;
+  };
   for (let i = 0; i < transcript.length; i++) {
     const item = transcript[i];
-    if (
-      !item ||
-      item.type !== ATTACHMENT_MESSAGE ||
-      !item.transportDetails ||
-      item.transportDetails.direction !== Direction.Outgoing
-    ) {
+    if (!item) {
       continue;
     }
-    sawOutgoingAttachment = true;
-    const rejected = isRejectedAttachmentMessage(item);
-    newestOutgoingAttachmentRejected = rejected;
-    if (rejected) {
-      rejectedCount++;
+    if (isOutgoingAttachmentItem(item)) {
+      if (attempt && !isSameAttachmentSend(attempt.lastItem, item)) {
+        closeAttempt();
+      }
+      if (!attempt) {
+        attempt = {firstItem: item, lastItem: item, rejected: false};
+      }
+      attempt.lastItem = item;
+      attempt.rejected = attempt.rejected || isRejectedAttachmentMessage(item);
+      continue;
+    }
+    closeAttempt();
+    if (state.lockedOut && (isAttachmentExpectedMessage(item) || isEnableFileUploadIconMessage(item))) {
+      state.lockedOut = false;
+      state.lockoutAttemptId = null;
     }
   }
-  return sawOutgoingAttachment && newestOutgoingAttachmentRejected && rejectedCount <= maxReuploadAttempts;
+  closeAttempt();
+  return state;
+}
+
+// Decides whether the composer should keep the paperclip open for another
+// try after a rejected upload. Returns true while the newest upload attempt
+// was a rejection AND the customer still has re-upload attempts left (see
+// getAttachmentRejectionState). A later compliant upload closes this again
+// on its own; burning through the allowed re-attempts keeps it closed. A
+// no-op (returns false) for any transcript with no rejected attachment, so
+// existing attachment behaviour is unchanged.
+function shouldAllowAttachmentReupload(transcript, maxReuploadAttempts) {
+  const state = getAttachmentRejectionState(transcript, maxReuploadAttempts);
+  return state.newestAttemptRejected && !state.lockedOut;
 }
 
 function createIncomingTranscriptReceiptItem(thisParticipant, oldItemInTranscript, messageReceiptData, messageReceiptType) {
@@ -359,22 +416,24 @@ function isAttachmentExpectedMessage(message) {
 // (which pushes a new item to the top, moving EnableFileUpload off the latest position).
 function hasEnableFileUploadIconMessage(transcript) {
   if (!Array.isArray(transcript)) return false;
-  return transcript.some((item) => {
-    try {
-      if (!item || !item.content || typeof item.content.data !== "string") return false;
-      const parsed = JSON.parse(item.content.data);
-      if (!parsed || parsed.templateType !== "TouchpointModality") return false;
-      const modalities =
-        parsed.data &&
-        parsed.data.content &&
-        parsed.data.content.modalityPayload &&
-        parsed.data.content.modalityPayload.modalities;
-      if (!modalities || typeof modalities !== "object") return false;
-      return Object.keys(modalities).some((key) => key.split("/")[0] === "EnableFileUpload");
-    } catch (e) {
-      return false;
-    }
-  });
+  return transcript.some(isEnableFileUploadIconMessage);
+}
+
+function isEnableFileUploadIconMessage(item) {
+  try {
+    if (!item || !item.content || typeof item.content.data !== "string") return false;
+    const parsed = JSON.parse(item.content.data);
+    if (!parsed || parsed.templateType !== "TouchpointModality") return false;
+    const modalities =
+      parsed.data &&
+      parsed.data.content &&
+      parsed.data.content.modalityPayload &&
+      parsed.data.content.modalityPayload.modalities;
+    if (!modalities || typeof modalities !== "object") return false;
+    return Object.keys(modalities).some((key) => key.split("/")[0] === "EnableFileUpload");
+  } catch (e) {
+    return false;
+  }
 }
 
 var modelUtils = {
@@ -389,6 +448,7 @@ var modelUtils = {
   isMediaAttachmentItem: isMediaAttachmentItem,
   isRejectedAttachmentMessage: isRejectedAttachmentMessage,
   shouldAllowAttachmentReupload: shouldAllowAttachmentReupload,
+  getAttachmentRejectionState: getAttachmentRejectionState,
   createIncomingTranscriptReceiptItem: createIncomingTranscriptReceiptItem,
   isTypeMessageOrAttachment: isTypeMessageOrAttachment,
   isParticipantAgentOrCustomer: isParticipantAgentOrCustomer,
@@ -397,6 +457,7 @@ var modelUtils = {
   isPendingComposerLockMessage: isPendingComposerLockMessage,
   isAttachmentExpectedMessage: isAttachmentExpectedMessage,
   hasEnableFileUploadIconMessage: hasEnableFileUploadIconMessage,
+  isEnableFileUploadIconMessage: isEnableFileUploadIconMessage,
 };
 
 export {modelUtils};

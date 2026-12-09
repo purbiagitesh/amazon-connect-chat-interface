@@ -8,11 +8,7 @@ import React, {Component} from "react";
 import {Text} from "connect-core";
 import styled from "styled-components";
 import renderHTML from 'react-render-html';
-
-// After an upload is rejected on content-guideline grounds, the customer is
-// let back in to swap in a compliant file this many times before the
-// paperclip closes for good (see modelUtils.shouldAllowAttachmentReupload).
-const MAX_ATTACHMENT_REUPLOAD_ATTEMPTS = 2;
+import {MAX_ATTACHMENT_REUPLOAD_ATTEMPTS} from "./datamodel/Model";
 
 const ChatWrapper = styled.div`
   position: relative;
@@ -330,10 +326,18 @@ export default class Chat extends Component {
     // customer can re-upload a compliant file - capped at
     // MAX_ATTACHMENT_REUPLOAD_ATTEMPTS re-tries, and closing itself once a
     // compliant file goes through (see modelUtils.shouldAllowAttachmentReupload).
-    const isAttachmentStepActive = (!!lastTranscriptItem && modelUtils.isAttachmentExpectedMessage(lastTranscriptItem))
+    //
+    // Once every allowed re-attempt has also been rejected, the paperclip is
+    // forced closed - even if an earlier EnableFileUpload message would
+    // otherwise keep it open for the rest of the session - and ChatSession
+    // hands the chat off to the NUC05 Follow Up Flow.
+    const isAttachmentUploadLockedOut =
+      modelUtils.getAttachmentRejectionState(this.state.transcript, MAX_ATTACHMENT_REUPLOAD_ATTEMPTS).lockedOut;
+    const isAttachmentStepActive = !isAttachmentUploadLockedOut && (
+      (!!lastTranscriptItem && modelUtils.isAttachmentExpectedMessage(lastTranscriptItem))
       || this.props.forceAttachmentStepActive
       || modelUtils.shouldAllowAttachmentReupload(this.state.transcript, MAX_ATTACHMENT_REUPLOAD_ATTEMPTS)
-      || modelUtils.hasEnableFileUploadIconMessage(this.state.transcript);
+      || modelUtils.hasEnableFileUploadIconMessage(this.state.transcript));
     //const isAttachmentStepActive = !!lastTranscriptItem && modelUtils.isAttachmentExpectedMessage(lastTranscriptItem);
     return (
       <ChatWrapper data-testid="amazon-connect-chat-wrapper">

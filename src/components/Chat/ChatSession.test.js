@@ -381,6 +381,102 @@ describe("ChatSession", () => {
       delete window.connect;
     });
 
+    test("sends the NUC05 silent message once when the upload re-attempt limit is exceeded live", () => {
+      const session = new ChatSession(chatDetails, region, stage);
+      const sendSilentSpy = jest.spyOn(session, "_sendSilentMessageToBot").mockImplementation(() => {});
+      const rejectedUpload = (id, sentTime) => ({
+        id,
+        type: "ATTACHMENT",
+        transportDetails: {direction: "Outgoing", sentTime},
+        Attachments: [{ContentType: "image/png", Status: "REJECTED"}],
+      });
+      session.transcript = [rejectedUpload("a", 0), rejectedUpload("b", 100)];
+      session._checkForAttachmentRejectionLimit(true);
+      expect(sendSilentSpy).not.toHaveBeenCalled();
+
+      session.transcript = [...session.transcript, rejectedUpload("c", 200)];
+      session._checkForAttachmentRejectionLimit(true);
+      session._checkForAttachmentRejectionLimit(true);
+      expect(sendSilentSpy).toHaveBeenCalledTimes(1);
+      expect(sendSilentSpy.mock.calls[0][0]).toBe("timeout_trigger_nuc05_flow");
+    });
+
+    test("does not send the NUC05 silent message for a lockout loaded from history", () => {
+      const session = new ChatSession(chatDetails, region, stage);
+      const sendSilentSpy = jest.spyOn(session, "_sendSilentMessageToBot").mockImplementation(() => {});
+      session.transcript = ["a", "b", "c"].map((id, i) => ({
+        id,
+        type: "ATTACHMENT",
+        transportDetails: {direction: "Outgoing", sentTime: i * 100},
+        Attachments: [{ContentType: "image/png", Status: "REJECTED"}],
+      }));
+      session._checkForAttachmentRejectionLimit(false);
+      session._checkForAttachmentRejectionLimit(true);
+      expect(sendSilentSpy).not.toHaveBeenCalled();
+    });
+
+    describe("EnableFileUpload wait (5min -> re-prompt -> 30s -> NUC05)", () => {
+      const enableFileUploadData = (id) => ({
+        Id: id,
+        Type: "MESSAGE",
+        ParticipantId: "bot",
+        ParticipantRole: "CUSTOM_BOT",
+        AbsoluteTime: new Date().toISOString(),
+        ContentType: ContentType.MESSAGE_CONTENT_TYPE.TEXT_PLAIN,
+        Content: JSON.stringify({
+          templateType: "TouchpointModality",
+          data: {content: {modalityPayload: {message: "Upload a photo", modalities: {"EnableFileUpload/en-US": {}}}}},
+        }),
+      });
+      const plainBotData = (id) => ({
+        Id: id,
+        Type: "MESSAGE",
+        ParticipantId: "bot",
+        ParticipantRole: "CUSTOM_BOT",
+        AbsoluteTime: new Date().toISOString(),
+        ContentType: ContentType.MESSAGE_CONTENT_TYPE.TEXT_PLAIN,
+        Content: "Anything else?",
+      });
+
+      beforeEach(() => jest.useFakeTimers());
+      afterEach(() => jest.useRealTimers());
+
+      test("pauses the 90s/30s rule, re-prompts after 5min and goes to NUC05 30s later", () => {
+        const session = new ChatSession(chatDetails, region, stage);
+        const sendSilentSpy = jest.spyOn(session, "_sendSilentMessageToBot").mockImplementation(() => {});
+        const nuc05Spy = jest.spyOn(session, "_startNuc05Timer");
+        session._handleIncomingData({data: enableFileUploadData("upload-prompt")});
+        expect(nuc05Spy).not.toHaveBeenCalled();
+
+        jest.advanceTimersByTime(5 * 60 * 1000 - 1);
+        expect(session.transcript).toHaveLength(1);
+        jest.advanceTimersByTime(1);
+        expect(session.transcript).toHaveLength(2);
+        const reprompt = session.transcript[1];
+        expect(reprompt.id).not.toBe("upload-prompt");
+        expect(reprompt.content).toEqual(session.transcript[0].content);
+        expect(sendSilentSpy).not.toHaveBeenCalled();
+
+        jest.advanceTimersByTime(30 * 1000);
+        expect(sendSilentSpy).toHaveBeenCalledTimes(1);
+        expect(sendSilentSpy.mock.calls[0][0]).toBe("timeout_trigger_nuc05_flow");
+      });
+
+      test("a later non-EnableFileUpload message resumes the 90s/30s rule", () => {
+        const session = new ChatSession(chatDetails, region, stage);
+        const sendSilentSpy = jest.spyOn(session, "_sendSilentMessageToBot").mockImplementation(() => {});
+        const nuc05Spy = jest.spyOn(session, "_startNuc05Timer");
+        session._handleIncomingData({data: enableFileUploadData("upload-prompt")});
+        session._handleIncomingData({data: plainBotData("plain")});
+        expect(nuc05Spy).toHaveBeenCalledWith("plain");
+
+        jest.advanceTimersByTime(5 * 60 * 1000 + 30 * 1000);
+        expect(session.transcript.map((item) => item.id)).toEqual(["upload-prompt", "plain"]);
+        expect(sendSilentSpy).toHaveBeenCalledTimes(1);
+        expect(sendSilentSpy.mock.calls[0][1]).toContain("nuc05_timeout_plain");
+      });
+    });
+
     test("should call idle event handler to update the transcript", async () => {
       const session = new ChatSession(chatDetails, region, stage);
       const addItemsToTranscriptSpy = jest.spyOn(session, '_addItemsToTranscript');

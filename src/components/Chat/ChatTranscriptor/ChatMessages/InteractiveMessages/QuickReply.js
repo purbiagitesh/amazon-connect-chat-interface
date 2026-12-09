@@ -83,7 +83,7 @@ const QuickReplyOption = styled.button`
 // row itself is what's left-aligned, flush with the avatar; see
 // QuickReplyActionsRow in ChatMessage.js)
 const RatingOptionButton = styled(QuickReplyOption)`
-  width: 100%;
+  width: 80%;
 `;
 
 function ReplyElement({element, handleSelection, isRatingStyle, sendAsPlainText}) {

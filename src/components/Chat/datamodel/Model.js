@@ -156,6 +156,13 @@ export const AttachmentStatus = {
 export const ATTACHMENT_REJECTED_MESSAGE =
   "Your upload has been blocked because it doesn’t meet our guidelines. Images that are inappropriate, explicit, abusive, or unrelated to your request are not allowed. Please upload a relevant and appropriate image related to your request and I’ll be happy to assist you.";
 
+// After an upload is rejected on content-guideline grounds, the customer is
+// let back in to swap in a compliant file this many times. Once the initial
+// upload plus these re-attempts are all rejected, the paperclip closes and
+// the chat moves on to the NUC05 Follow Up Flow (see
+// modelUtils.getAttachmentRejectionState / ChatSession).
+export const MAX_ATTACHMENT_REUPLOAD_ATTEMPTS = 2;
+
 export const Direction = {
   Outgoing: "Outgoing",
   Incoming: "Incoming",

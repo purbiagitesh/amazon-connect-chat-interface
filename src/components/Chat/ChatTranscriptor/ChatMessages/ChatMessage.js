@@ -18,7 +18,7 @@ import { Icon, TypingLoader } from "connect-core";
 import { InteractiveMessage } from "./InteractiveMessage";
 import { CSM_CONSTANTS, CSM_CATEGORY } from "../../../../constants/global";
 import { InView } from "react-intersection-observer";
-import { shouldDisplayMessageForType, safeParseInteractiveMessageJSON } from "../../../../utils/helper";
+import { shouldDisplayMessageForType, safeParseInteractiveMessageJSON, isRatingQuickReply } from "../../../../utils/helper";
 import { modelUtils } from "../../datamodel/Utils";
 import { RichMessageRenderer } from "../../RichMessageComponents";
 import { formatCarouselInteractiveSelection, isCarouselSelectionMessage } from "./InteractiveMessages/Carousel";
@@ -292,7 +292,7 @@ const MessageContent = styled.div`
 // with the bubble, matching the pre-change layout for that case.
 const QuickReplyActionsRow = styled.div`
   &[data-indented="true"] {
-    padding-left: calc(32px + ${({ theme }) => theme.spacing.mini});
+    padding-left: ${({ isRatingStyle, theme }) => (isRatingStyle ? '0' : `calc(32px + ${theme.spacing.mini})`)};
   }
 `;
 const StatusText = styled.span`
@@ -749,6 +749,8 @@ export class ParticipantMessage extends PureComponent {
       </MessageContainer>
     );
 
+    const isRatingStyle = isRatingQuickReply(quickReplyContent);
+
     const hasAvatarColumn = !!avatarUrl || showAdvisorIcon || isConsecutiveContinuation || suppressOwnAvatar;
 
     const messageRow = !hasAvatarColumn ? (
@@ -787,7 +789,7 @@ export class ParticipantMessage extends PureComponent {
     return (
       <React.Fragment>
         {messageRow}
-        <QuickReplyActionsRow data-testid="quickreply-actions-row" data-indented={hasAvatarColumn}>
+        <QuickReplyActionsRow data-testid="quickreply-actions-row" data-indented={hasAvatarColumn} isRatingStyle={isRatingStyle}>
           <ErrorBoundary fallback={<ErrorFallback InteractiveMessageType={InteractiveMessageType.QUICK_REPLY} />}>
             <InteractiveMessage
               content={quickReplyContent}

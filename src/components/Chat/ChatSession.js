@@ -1,7 +1,7 @@
 import "amazon-connect-chatjs";
 import {CONTACT_STATUS} from "../../constants/global";
 import {modelUtils} from "./datamodel/Utils";
-import {ContentType, PARTICIPANT_MESSAGE, Direction, Status, ATTACHMENT_MESSAGE, AttachmentErrorType, PARTICIPANT_TYPES, InteractiveMessageType} from "./datamodel/Model";
+import {ContentType, PARTICIPANT_MESSAGE, Direction, Status, ATTACHMENT_MESSAGE, AttachmentErrorType, PARTICIPANT_TYPES, InteractiveMessageType, MAX_ATTACHMENT_REUPLOAD_ATTEMPTS} from "./datamodel/Model";
 import {getTimeFromTimeStamp, flattenFeedbackQuickReplyResponse} from "../../utils/helper";
 import Eventbus from './eventbus';
 import isJson from "is-json";
@@ -75,10 +75,34 @@ const INACTIVITY_TIMER_SILENT_MESSAGE = "Customer Did Not Respond For 90 Seconds
 // message) - that will only apply conditionally, based on a specific
 // string in the message, which isn't implemented yet, so stage 1 elapsing
 // just silently starts stage 2; and (2) disconnecting the chat - this
-// timer only ever sends the silent message, nothing else.
+// timer only ever sends the silent message, nothing else. Paused (along
+// with the inactivity timer) while an EnableFileUpload prompt is the latest
+// incoming message - see UPLOAD_REPROMPT_DELAY_MS below.
 const NUC05_REPROMPT_DELAY_MS = 90 * 1000;
 const NUC05_FOLLOWUP_DELAY_MS = 30 * 1000;
 const NUC05_TIMEOUT_SILENT_MESSAGE = "timeout_trigger_nuc05_flow";
+
+// ─── NUC05 hand-off after repeated blocked uploads ───
+// Once the customer's initial image upload AND all
+// MAX_ATTACHMENT_REUPLOAD_ATTEMPTS re-uploads come back REJECTED (see
+// modelUtils.getAttachmentRejectionState), this is sent silently so the
+// flow exits the current use case into the NUC05 Follow Up Flow - the same
+// control text the NUC05 timeout above uses, so the flow needs no new
+// branch. See _checkForAttachmentRejectionLimit.
+const NUC05_ATTACHMENT_REJECTION_SILENT_MESSAGE = NUC05_TIMEOUT_SILENT_MESSAGE;
+
+// ─── Image-upload wait (EnableFileUpload step) ───
+// While the latest incoming message is an EnableFileUpload prompt (see
+// modelUtils.isEnableFileUploadIconMessage), the customer needs longer to
+// find/take a photo, so the INACTIVITY_TIMER_MS rule and the NUC05 90s/30s
+// rule above are paused and this one runs instead: wait
+// UPLOAD_REPROMPT_DELAY_MS for a reply, then re-show the same prompt
+// locally, then wait UPLOAD_FOLLOWUP_DELAY_MS more before sending
+// NUC05_TIMEOUT_SILENT_MESSAGE. Any later non-EnableFileUpload incoming
+// message cancels this and the normal rules apply again; any customer
+// send cancels it like the other timers. See _startUploadWaitTimer.
+const UPLOAD_REPROMPT_DELAY_MS = 5 * 60 * 1000;
+const UPLOAD_FOLLOWUP_DELAY_MS = 30 * 1000;
 
 // Every exact text _sendSilentMessageToBot can send on this widget's own
 // behalf - see _isKnownSilentMessage below, used to recognize and hide
@@ -90,6 +114,7 @@ const KNOWN_SILENT_MESSAGE_TEXTS = [
   AUTH_PROMPT_TIMEOUT_SILENT_MESSAGE,
   INACTIVITY_TIMER_SILENT_MESSAGE,
   NUC05_TIMEOUT_SILENT_MESSAGE,
+  NUC05_ATTACHMENT_REJECTION_SILENT_MESSAGE,
 ];
 
 // Cross-tab de-duplication for _sendSilentMessageToBot. Every open tab
@@ -312,6 +337,13 @@ class ChatSession {
   // timers; each null whenever not currently running.
   _nuc05RepromptTimer = null;
   _nuc05FollowUpTimer = null;
+  // See UPLOAD_REPROMPT_DELAY_MS above - stage 1 (5min) and stage 2 (30s)
+  // timers; each null whenever not currently running.
+  _uploadRepromptTimer = null;
+  _uploadFollowUpTimer = null;
+  // Lockout attempt ids (see _checkForAttachmentRejectionLimit) already
+  // handled by this instance - either sent, or seen in transcript history.
+  _handledAttachmentLockoutIds = new Set();
 
   _eventHandlers = {
     "transcript-changed": [],
@@ -403,6 +435,7 @@ class ChatSession {
     this._clearAuthPromptTimer();
     this._clearInactivityTimer();
     this._clearNuc05Timers();
+    this._clearUploadWaitTimers();
     await this.client.disconnect();
     this._updateContactStatus(CONTACT_STATUS.DISCONNECTED);
     this._triggerEvent("chat-disconnected");
@@ -504,6 +537,7 @@ class ChatSession {
     this._clearAuthPromptTimer();
     this._clearInactivityTimer();
     this._clearNuc05Timers();
+    this._clearUploadWaitTimers();
     const message = this.alterOutgoingMessageForViewsIfRequired(data);
 
     this.logger && this.logger.info(`Adding outgoing message. ContactId: ${this.contactId}`);
@@ -541,6 +575,7 @@ class ChatSession {
     this._clearAuthPromptTimer();
     this._clearInactivityTimer();
     this._clearNuc05Timers();
+    this._clearUploadWaitTimers();
     const transcriptItem = modelUtils.createOutgoingTranscriptItem(ATTACHMENT_MESSAGE, attachment, this.thisParticipant);
     this._addItemsToTranscript([transcriptItem]);
     this.logger && this.logger.info(`Sending File. ContactId: ${this.contactId}.`);
@@ -768,6 +803,9 @@ class ChatSession {
         transcriptItems.push(lastItem);
 
         this._addItemsToTranscript(transcriptItems);
+        // A lockout already in history was handed off in an earlier page
+        // load - just remember it, never re-send.
+        this._checkForAttachmentRejectionLimit(false);
       })
       .catch((err) => {
         console.log("CustomerUI", "ChatSession", "transcript fetch error: ", err);
@@ -831,8 +869,16 @@ class ChatSession {
           // NUC05_REPROMPT_DELAY_MS above), not restricted to Agent/
           // Customer roles like the delivered-receipt check below, since a
           // bot/Lex message waiting on a reply is exactly the case this is
-          // for.
-          this._startNuc05Timer(item.id);
+          // for. An EnableFileUpload prompt swaps in the longer image-upload
+          // wait instead (see UPLOAD_REPROMPT_DELAY_MS above).
+          if (modelUtils.isEnableFileUploadIconMessage(item)) {
+            this._clearInactivityTimer();
+            this._clearNuc05Timers();
+            this._startUploadWaitTimer(item);
+          } else {
+            this._clearUploadWaitTimers();
+            this._startNuc05Timer(item.id);
+          }
         }
         if (modelUtils.isTypeMessageOrAttachment(type) && modelUtils.isParticipantAgentOrCustomer(participantRole)) {
           this.sendDeliveredReceipt(
@@ -859,6 +905,9 @@ class ChatSession {
 
       if (!shouldBypassAddItemToTranscript) {
         this._shouldAddToTranscript(item) && this._addItemsToTranscript([item]);
+      }
+      if (type === ATTACHMENT_MESSAGE && transportDetails.direction === Direction.Outgoing) {
+        this._handleOutgoingAttachmentResult();
       }
     } else {
       this.logger && this.logger.info("_handleIncomingData NOT NOT item created");
@@ -1006,6 +1055,11 @@ class ChatSession {
   // See INACTIVITY_TIMER_TRIGGER_KEY above.
   _checkForInactivityTimerTrigger(item) {
     if (this._stripHiddenMarker(item, INACTIVITY_TIMER_TRIGGER_KEY)) {
+      // Paused while an EnableFileUpload prompt is the latest message - see
+      // UPLOAD_REPROMPT_DELAY_MS above.
+      if (modelUtils.isEnableFileUploadIconMessage(item)) {
+        return;
+      }
       // item.id scopes the send-lock to THIS occurrence - same reasoning
       // as _checkForAuthPromptTimerTrigger's own comment above.
       this._startInactivityTimer(item.id);
@@ -1072,6 +1126,118 @@ class ChatSession {
     if (this._nuc05FollowUpTimer) {
       clearTimeout(this._nuc05FollowUpTimer);
       this._nuc05FollowUpTimer = null;
+    }
+  }
+
+  // See NUC05_ATTACHMENT_REJECTION_SILENT_MESSAGE above. `isLive` is true
+  // only when the rejection just arrived over the websocket in this page
+  // load; history loads only record the lockout so a reload never re-sends.
+  // Returns true only when it just handed the chat off to NUC05.
+  _checkForAttachmentRejectionLimit(isLive) {
+    const {lockedOut, lockoutAttemptId} =
+      modelUtils.getAttachmentRejectionState(this.transcript, MAX_ATTACHMENT_REUPLOAD_ATTEMPTS);
+    if (!lockedOut || !lockoutAttemptId || this._handledAttachmentLockoutIds.has(lockoutAttemptId)) {
+      return false;
+    }
+    this._handledAttachmentLockoutIds.add(lockoutAttemptId);
+    if (!isLive) {
+      return false;
+    }
+    this._clearNuc05Timers();
+    this._clearUploadWaitTimers();
+    this._sendSilentMessageToBot(
+      NUC05_ATTACHMENT_REJECTION_SILENT_MESSAGE,
+      this._silentMessageLockKey(`nuc05_attachment_rejection_${lockoutAttemptId}`)
+    );
+    return true;
+  }
+
+  // Live result (echo/moderation status) of the customer's own upload. A
+  // blocked upload gets no bot reply (its notice is render-only - see
+  // ChatTranscriptor's buildRejectionNoticeItem), so while the customer is
+  // still on an EnableFileUpload step and has re-attempts left, the
+  // image-upload wait restarts from the top for their next try.
+  _handleOutgoingAttachmentResult() {
+    if (this._checkForAttachmentRejectionLimit(true)) {
+      return;
+    }
+    const {newestAttemptRejected, lockedOut} =
+      modelUtils.getAttachmentRejectionState(this.transcript, MAX_ATTACHMENT_REUPLOAD_ATTEMPTS);
+    if (!newestAttemptRejected || lockedOut) {
+      return;
+    }
+    const prompt = this._findLatestIncomingMessage();
+    if (prompt && modelUtils.isEnableFileUploadIconMessage(prompt)) {
+      this._startUploadWaitTimer(prompt);
+    }
+  }
+
+  _findLatestIncomingMessage() {
+    for (let i = this.transcript.length - 1; i >= 0; i--) {
+      const item = this.transcript[i];
+      if (
+        item && item.transportDetails &&
+        item.transportDetails.direction === Direction.Incoming &&
+        modelUtils.isTypeMessageOrAttachment(item.type)
+      ) {
+        return item;
+      }
+    }
+    return null;
+  }
+
+  // ─── Image-upload wait timer ───
+  // See UPLOAD_REPROMPT_DELAY_MS above. Stage 1 (5min) -> re-show the
+  // prompt -> stage 2 (30s) -> NUC05. Never runs alongside itself.
+  _startUploadWaitTimer(promptItem) {
+    this._clearUploadWaitTimers();
+    const promptId = promptItem.repromptOfItemId || promptItem.id;
+    this._uploadRepromptTimer = setTimeout(() => {
+      this._uploadRepromptTimer = null;
+      this._repromptUploadStep(promptItem);
+      this._uploadFollowUpTimer = setTimeout(() => {
+        this._uploadFollowUpTimer = null;
+        this._sendSilentMessageToBot(NUC05_TIMEOUT_SILENT_MESSAGE, this._silentMessageLockKey(`nuc05_upload_timeout_${promptId}`));
+      }, UPLOAD_FOLLOWUP_DELAY_MS);
+      if (typeof this._uploadFollowUpTimer.unref === "function") {
+        this._uploadFollowUpTimer.unref();
+      }
+    }, UPLOAD_REPROMPT_DELAY_MS);
+    if (typeof this._uploadRepromptTimer.unref === "function") {
+      this._uploadRepromptTimer.unref();
+    }
+  }
+
+  // Re-shows the EnableFileUpload prompt as a fresh local-only copy at the
+  // bottom of the transcript (never sent to Connect). sourceItemId keeps
+  // any read receipt pointed at the real Connect item.
+  _repromptUploadStep(promptItem) {
+    const promptId = promptItem.repromptOfItemId || promptItem.id;
+    const lastItem = this.transcript[this.transcript.length - 1];
+    const lastSentTime = lastItem && lastItem.transportDetails && typeof lastItem.transportDetails.sentTime === "number"
+      ? lastItem.transportDetails.sentTime
+      : 0;
+    const repromptItem = {
+      ...promptItem,
+      id: `${promptId}-reprompt-${Date.now()}`,
+      repromptOfItemId: promptId,
+      sourceItemId: promptId,
+      transportDetails: {
+        ...promptItem.transportDetails,
+        sentTime: Math.max(Date.now() / 1000, lastSentTime + 0.001),
+      },
+    };
+    this._addItemsToTranscript([repromptItem]);
+  }
+
+  _clearUploadWaitTimers() {
+    if (this._uploadRepromptTimer) {
+      clearTimeout(this._uploadRepromptTimer);
+      this._uploadRepromptTimer = null;
+    }
+    if (this._uploadFollowUpTimer) {
+      clearTimeout(this._uploadFollowUpTimer);
+      this._uploadFollowUpTimer = null;
     }
   }
 
@@ -1361,6 +1527,9 @@ class ChatSession {
       if(newInteractiveMessage) {
         const content = JSON.parse(newInteractiveMessage.content.data);
         const referenceId = content.data.content.referenceId;
+        // FIX for StackedMenu template parent message getting disappaer.
+        // Only proceed when referenceId is a real, non-empty value. undefined fix..
+        if (!referenceId) return;
         const previousInteractiveMsgIndex = oldTranscript.findIndex((oldMessage) => {
           if(oldMessage.participantRole === 'SYSTEM' && isJson(oldMessage.content.data)) {
             const newMessageContent = JSON.parse(oldMessage.content.data);
@@ -1444,6 +1613,7 @@ class ChatSession {
     this._clearAuthPromptTimer();
     this._clearInactivityTimer();
     this._clearNuc05Timers();
+    this._clearUploadWaitTimers();
     this._updateContactStatus(CONTACT_STATUS.ENDED);
     this._triggerEvent("chat-disconnected");
     Eventbus.trigger('agentEndChat', {});
