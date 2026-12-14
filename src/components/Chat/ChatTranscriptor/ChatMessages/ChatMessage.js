@@ -906,18 +906,24 @@ export class ParticipantMessage extends PureComponent {
     // (interactive messages, attachments, already-markdown content, a
     // carousel selection echo) have all already returned above, so they're
     // untouched.
+    // Some bot authoring paths emit a literal backslash-n escape sequence
+    // (two characters: "\" then "n") instead of an actual line-break
+    // character - normalize those to real newlines first so they get the
+    // same paragraph-break treatment as genuine \n content below.
+    const normalizedContent = typeof content === "string"
+      ? content.replace(/\\r\\n/g, "\n").replace(/\\n/g, "\n")
+      : content;
     const hasLineBreaks =
       this.props.messageDetails.transportDetails.direction === Direction.Incoming &&
-      typeof content === "string" &&
-      content.includes("\n");
+      typeof normalizedContent === "string" &&
+      normalizedContent.includes("\n");
     if (hasLineBreaks) {
       return (
         <RichText>
-          <RichMessageRenderer content={content.replace(/\r\n/g, "\n").replace(/\n/g, "\n\n")} />
+          <RichMessageRenderer content={normalizedContent.replace(/\r\n/g, "\n").replace(/\n/g, "\n\n")} />
         </RichText>
       )
     }
-
     return <PlainTextMessage content={content} />
   }
 

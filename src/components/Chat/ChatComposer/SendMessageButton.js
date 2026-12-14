@@ -6,7 +6,7 @@ import { useIntl } from 'react-intl';
 
 const INACTIVE_COLOR = defaultTheme.palette.whisper;
 const ACTIVE_ICON_COLOR = defaultTheme.palette.secondaryBlack;
-const INACTIVE_ICON_COLOR = defaultTheme.palette.white;
+const INACTIVE_ICON_COLOR = defaultTheme.palette.silver;
 
 // The widget is typically rendered inside the vendor's iframe, which never
 // loads clientInfo.js itself - only the host page does. Fall back to the

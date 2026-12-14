@@ -113,18 +113,18 @@
     + '  right: 24px !important;'
     + '  top: auto !important;'
     + '  left: auto !important;'
-    + '  width: auto !important;'
-    + '  height: 48px !important;'
-    + '  max-height: 48px !important;'
+    + '  width: 136px !important;'
+    + '  height: 52px !important;'
+    + '  max-height: 52px !important;'
     + '  margin: 0 !important;'
     + '  background-color: var(--launcher-color-default, #8B005D) !important;'
     + '  color: #ffffff !important;'
     + '  border: none !important;'
-    + '  border-radius: 50px !important;'
-    + '  padding: 8px 15px !important;'
+    + '  border-radius: 200px !important;'
+    + '  padding: 12px 16px !important;'
     + '  font-size: 14px !important;'
-    + '  font-weight: 600 !important;'
-    + '  line-height: normal !important;'
+    + '  font-weight: 700 !important;'
+    + '  line-height: 16px !important;'
     + '  cursor: pointer !important;'
     + '  align-items: center !important;'
     + '  gap: 10px !important;'
@@ -179,6 +179,10 @@
     + '  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25) !important;'
     + '  pointer-events: none !important;'
     + '}'
+    + '#amazon-connect-launcher-btn.chat-active {'
+    + '  width: 60px !important;'
+    + '  height: 52px !important;'
+    + '}'
     + '#amazon-connect-launcher-btn .notification-badge.visible {'
     + '  display: flex !important;'
     + '  align-items: center !important;'
@@ -205,9 +209,9 @@
     + '  left: auto !important;'
     + '  margin: 0 !important;'
     + '  width: 330px !important;'
-    + '  height: 660px !important;'
-    + '  max-width: calc(100vw - 32px) !important;'
-    + '  max-height: calc(100vh - 32px) !important;'
+    + '  height: 581px !important;'
+    + '  max-width: 330px !important;'
+    + '  max-height: 581px !important;'
     + '  background: #ffffff !important;'
     + '  border-radius: 24px !important;'
     + '  overflow: hidden !important;'
@@ -220,6 +224,20 @@
     + '  height: 100% !important;'
     + '  margin: 0 !important;'
     + '  box-shadow: none !important;'
+    + '}'
+    + '@media (max-width: 640px) {'
+    + '  #' + CHAT_PANEL_ID + ' {'
+    + '    bottom: 0 !important;'
+    + '    right: 0 !important;'
+    + '    width: 100vw !important;'
+    + '    height: 100vh !important;'
+    + '    height: 100dvh !important;'
+    + '    max-width: none !important;'
+    + '    max-height: none !important;'
+    + '    z-index: 9999999999 !important;'
+    + '  border-bottom-left-radius: 0 !important;'
+    + '    border-bottom-right-radius: 0 !important;'
+    + '  }'
     + '}';
 
   var FALLBACK_ICON_SVG = ''
@@ -307,10 +325,12 @@
     }, UTAG_POLL_INTERVAL_MS);
   }
 
-  function resolveBrand(utagData) {
+ function resolveBrand(utagData) {
     var rawBrand = (utagData.brand || '').toLowerCase().trim();
     var brand = BRAND_ALIAS_MAP[rawBrand] || rawBrand;
-    var rawEnv = (utagData['ut.env'] || '').toUpperCase().trim();
+    // ELC_ENV is the documented/official field (see WIDGET_INTEGRATION_GUIDE.md);
+    // ut.env is kept as a fallback for any existing setup already using it.
+    var rawEnv = (utagData.ELC_ENV || utagData['ut.env'] || '').toUpperCase().trim();
     var env = ENV_MAP[rawEnv] || 'prod';
     return { brand: brand, env: env };
   }

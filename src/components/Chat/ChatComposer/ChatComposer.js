@@ -302,6 +302,8 @@ const TextInput = styled(TextareaAutosize)`
     height: 18px !important;
     text-transform: none !important;
     background: transparent !important;
+    letter-spacing: normal !important;
+    line-height: inherit !important;
   }
 
   &:focus {

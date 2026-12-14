@@ -46,19 +46,6 @@ const HeaderWrapper = styled.div`
   overflow: hidden;
 `;
 
-const BrandIconWrapper = styled.div`
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  padding: 16px 0;
-  flex-shrink: 0;
-`;
-
-const BrandIcon = styled.img`
-  max-height: var(--ac-widget-logo-max-height, 61px);
-  max-width: var(--ac-widget-logo-max-width, 99%);
-`;
-
 const WelcomeText = styled(Text)`
   padding-bottom: 10px;
 `;
@@ -354,13 +341,6 @@ export default class Chat extends Component {
           </ParentHeaderWrapper>
         }
         <ChatComposerWrapper>
-          {(this.state.contactStatus === CONTACT_STATUS.CONNECTED ||
-            this.state.contactStatus === CONTACT_STATUS.ACW ||
-            this.state.contactStatus === CONTACT_STATUS.ENDED) && logoConfig && logoConfig.sourceUrl &&
-            <BrandIconWrapper>
-              <BrandIcon src={logoConfig.sourceUrl} alt={logoConfig.altText || ''}/>
-            </BrandIconWrapper>
-          }
           <ChatTranscriptor
             loadPreviousTranscript={() => chatSession.loadPreviousTranscript()}
             addMessage={(data) => chatSession.addOutgoingMessage(data)}
@@ -372,6 +352,7 @@ export default class Chat extends Component {
             transcriptConfig={transcriptConfig}
             textInputRef={textInputRef}
             sendReadReceipt={(...inputParams) => chatSession.sendReadReceipt(...inputParams)}
+            logoConfig={logoConfig}
           />
           <ChatComposer
             contactStatus={this.state.contactStatus}

@@ -53,6 +53,19 @@ const TranscriptWrapper = styled(ChatTranscriptScroller)`
   flex: 12 1 auto;
   min-height: 0;
 `;
+
+const BrandIconWrapper = styled.div`
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 16px 0;
+  flex-shrink: 0;
+`;
+
+const BrandIcon = styled.img`
+  max-height: var(--ac-widget-logo-max-height, 61px);
+  max-width: var(--ac-widget-logo-max-width, 99%);
+`;
  
 const defaultTranscriptConfig = {
  
@@ -453,7 +466,12 @@ export default class ChatTranscriptor extends PureComponent {
           // by the panel closing at the same time; no longer true now that
           // the inactivity auto-disconnect flow keeps it open).
           this.props.contactStatus === CONTACT_STATUS.DISCONNECTED) && (
-            <TranscriptBody>
+          <TranscriptBody>
+              {this.props.logoConfig && this.props.logoConfig.sourceUrl &&
+               <BrandIconWrapper>
+                <BrandIcon src={this.props.logoConfig.sourceUrl} alt={this.props.logoConfig.altText || ''} />
+               </BrandIconWrapper>
+              }
               {renderGroups.map((itemsInGroup, idx) => this.renderMessage(
                 itemsInGroup,
                 idx > 0 ? renderGroups[idx - 1][renderGroups[idx - 1].length - 1] : null,
