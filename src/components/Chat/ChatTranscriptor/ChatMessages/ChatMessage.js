@@ -696,6 +696,19 @@ export class ParticipantMessage extends PureComponent {
       }
     }
 
+
+    //Need to check this --- 
+     if (
+      !this.props.isLatestMessage &&
+      this.props.messageDetails.type !== ATTACHMENT_MESSAGE &&
+      (contentType === ContentType.MESSAGE_CONTENT_TYPE.INTERACTIVE_MESSAGE ||
+        isInteractiveMessagePayload(content))
+    ) {
+      const parsed = safeParseInteractiveMessageJSON(content);
+      const title = parsed && parsed.data && parsed.data.content && parsed.data.content.title;
+      if (!title) return null;
+    }
+    
     // A latest-message QuickReply is rendered in two halves: the title bubble
     // stays inside the message body (so the avatar aligns to it, like every
     // other message), and the option/rating controls render just below in

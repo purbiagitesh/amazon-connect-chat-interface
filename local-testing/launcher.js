@@ -211,7 +211,7 @@
     + '  width: 330px !important;'
     + '  height: 581px !important;'
     + '  max-width: 330px !important;'
-    + '  max-height: 581px !important;'
+    + '  max-height: min(581px, calc(100vh - 48px)) !important;'
     + '  background: #ffffff !important;'
     + '  border-radius: 24px !important;'
     + '  overflow: hidden !important;'

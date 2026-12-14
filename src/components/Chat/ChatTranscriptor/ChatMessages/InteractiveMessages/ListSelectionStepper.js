@@ -22,7 +22,8 @@ import {
 } from "./ListPrimitives";
 
 function formatProductMeta(product) {
-  const detail = product.shade ? `Shade: ${product.shade}` : product.size;
+ const detail = product.shade ? `Shade: ${product.shade}` : product.size;
+  if (!detail) return `Qty: ${product.qty}`; //Undefined issue fixed
   return `${detail} • Qty: ${product.qty}`;
 }
 

@@ -1,7 +1,7 @@
 import "amazon-connect-chatjs";
 import {CONTACT_STATUS} from "../../constants/global";
 import {modelUtils} from "./datamodel/Utils";
-import {ContentType, PARTICIPANT_MESSAGE, Direction, Status, ATTACHMENT_MESSAGE, AttachmentErrorType, PARTICIPANT_TYPES, InteractiveMessageType, MAX_ATTACHMENT_REUPLOAD_ATTEMPTS} from "./datamodel/Model";
+import {ContentType, PARTICIPANT_MESSAGE, Direction, Status, ATTACHMENT_MESSAGE, AttachmentErrorType, PARTICIPANT_TYPES, InteractiveMessageType, MAX_ATTACHMENT_REUPLOAD_ATTEMPTS, AttachmentStatus} from "./datamodel/Model";
 import {getTimeFromTimeStamp, flattenFeedbackQuickReplyResponse} from "../../utils/helper";
 import Eventbus from './eventbus';
 import isJson from "is-json";
@@ -92,6 +92,14 @@ const NUC05_TIMEOUT_SILENT_MESSAGE = "timeout_trigger_nuc05_flow";
 // branch. See _checkForAttachmentRejectionLimit.
 const NUC05_ATTACHMENT_REJECTION_SILENT_MESSAGE = NUC05_TIMEOUT_SILENT_MESSAGE;
 
+// ─── Per-batch image upload status ───
+// Sent silently once every attachment in a single send batch has been
+// moderated. "Image uploaded" if at least one was APPROVED; "Image not
+// uploaded" if all were REJECTED. Never shown in the widget (see
+// KNOWN_SILENT_MESSAGE_TEXTS). See _checkAndSendImageUploadStatus.
+const IMAGE_UPLOAD_SUCCESS_SILENT_MESSAGE = "Image uploaded";
+const IMAGE_UPLOAD_FAILED_SILENT_MESSAGE = "Image not uploaded";
+
 // ─── Image-upload wait (EnableFileUpload step) ───
 // While the latest incoming message is an EnableFileUpload prompt (see
 // modelUtils.isEnableFileUploadIconMessage), the customer needs longer to
@@ -116,6 +124,8 @@ const KNOWN_SILENT_MESSAGE_TEXTS = [
   INACTIVITY_TIMER_SILENT_MESSAGE,
   NUC05_TIMEOUT_SILENT_MESSAGE,
   NUC05_ATTACHMENT_REJECTION_SILENT_MESSAGE,
+  IMAGE_UPLOAD_SUCCESS_SILENT_MESSAGE,
+  IMAGE_UPLOAD_FAILED_SILENT_MESSAGE,
 ];
 
 // Cross-tab de-duplication for _sendSilentMessageToBot. Every open tab
@@ -353,6 +363,9 @@ class ChatSession {
   // Lockout attempt ids (see _checkForAttachmentRejectionLimit) already
   // handled by this instance - either sent, or seen in transcript history.
   _handledAttachmentLockoutIds = new Set();
+  // Active per-batch image upload tracking (see _checkAndSendImageUploadStatus).
+  // Reset to null after each batch completes.
+  _imageUploadBatch = null;
 
   _eventHandlers = {
     "transcript-changed": [],
@@ -610,6 +623,18 @@ class ChatSession {
     this._clearNuc04Timers();
     this._clearNuc05Timers();
     this._clearUploadWaitTimers();
+
+    // Track per-batch count so _checkAndSendImageUploadStatus knows when
+    // all echoes have arrived. Items sent within 10 s of each other (the
+    // same ATTACHMENT_SEND_MAX_GAP_SECONDS window used in Utils) belong to
+    // the same batch.
+    const now = Date.now() / 1000;
+    if (this._imageUploadBatch && (now - this._imageUploadBatch.batchTime) <= 10) {
+      this._imageUploadBatch.pendingCount++;
+    } else {
+      this._imageUploadBatch = {pendingCount: 1, resolvedCount: 0, anyApproved: false, batchTime: now};
+    }
+
     const transcriptItem = modelUtils.createOutgoingTranscriptItem(ATTACHMENT_MESSAGE, attachment, this.thisParticipant);
     this._addItemsToTranscript([transcriptItem]);
     this.logger && this.logger.info(`Sending File. ContactId: ${this.contactId}.`);
@@ -953,7 +978,7 @@ class ChatSession {
         this._shouldAddToTranscript(item) && this._addItemsToTranscript([item]);
       }
       if (type === ATTACHMENT_MESSAGE && transportDetails.direction === Direction.Outgoing) {
-        this._handleOutgoingAttachmentResult();
+        this._handleOutgoingAttachmentResult(item);
       }
     } else {
       this.logger && this.logger.info("_handleIncomingData NOT NOT item created");
@@ -1354,7 +1379,11 @@ class ChatSession {
   // ChatTranscriptor's buildRejectionNoticeItem), so while the customer is
   // still on an EnableFileUpload step and has re-attempts left, the
   // image-upload wait restarts from the top for their next try.
-  _handleOutgoingAttachmentResult() {
+  _handleOutgoingAttachmentResult(item) {
+    // Always run per-batch status check first so the silent message fires
+    // regardless of the subsequent rejection-limit / reprompt logic.
+    this._checkAndSendImageUploadStatus(item);
+
     if (this._checkForAttachmentRejectionLimit(true)) {
       return;
     }
@@ -1366,6 +1395,36 @@ class ChatSession {
     const prompt = this._findLatestIncomingMessage();
     if (prompt && modelUtils.isEnableFileUploadIconMessage(prompt)) {
       this._startUploadWaitTimer(prompt);
+    }
+  }
+
+  // Tracks per-batch moderation results. Once every attachment in a single
+  // composer send has been echoed back with a Status, sends one of:
+  //   "Image uploaded"     – at least one APPROVED
+  //   "Image not uploaded" – all REJECTED
+  // Both are added to KNOWN_SILENT_MESSAGE_TEXTS so they are never shown
+  // in the widget transcript.
+  _checkAndSendImageUploadStatus(item) {
+    if (!this._imageUploadBatch) {
+      return;
+    }
+    const attachment = item && item.Attachments && item.Attachments[0];
+    if (!attachment || !attachment.Status) {
+      return;
+    }
+    if (attachment.Status === AttachmentStatus.APPROVED) {
+      this._imageUploadBatch.anyApproved = true;
+    }
+    this._imageUploadBatch.resolvedCount++;
+    if (this._imageUploadBatch.resolvedCount >= this._imageUploadBatch.pendingCount) {
+      const message = this._imageUploadBatch.anyApproved
+        ? IMAGE_UPLOAD_SUCCESS_SILENT_MESSAGE
+        : IMAGE_UPLOAD_FAILED_SILENT_MESSAGE;
+      this._sendSilentMessageToBot(
+        message,
+        this._silentMessageLockKey(`image_upload_status_${this._imageUploadBatch.batchTime}`)
+      );
+      this._imageUploadBatch = null;
     }
   }
 
