@@ -3,6 +3,7 @@ import PT from "prop-types";
 import { useIntl } from "react-intl";
 import SelectionCarousel from "./SelectionCarousel";
 import { MOCK_ORDERS } from "./OrderCarousel.mockData";
+import { formatOrderDate } from "../../../../../utils/helper";
 
 // Adapter for the "Find Order Number" flow - maps order-shaped VA content
 // onto the generic SelectionCarousel primitive (structure/behavior lives
@@ -30,7 +31,7 @@ export default function OrderCarousel({ content, fallbackCardData, addMessage })
     testId: `order-card-${order.id}`,
     header: {
       title: `Order No. ${order.orderNumber}`,
-      subtitle: `Placed on: ${order.orderDate}`,
+      subtitle: `Placed on: ${formatOrderDate(order.orderDate)}`,
     },
     items: order.products.map((product) => ({
       primaryText: product.name,

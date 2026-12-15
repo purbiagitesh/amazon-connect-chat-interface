@@ -36,7 +36,7 @@ export default function ListSelectionStepper({ content, addMessage }) {
   // Falls back to mock data only when no runtime content is supplied - see
   // ListSelectionStepper.mockData.js.
   const data = content || MOCK_LIST_SELECTION_STEPPER;
-  const { title, subtitle, products, quantityLabel, confirmLabel = "Confirm" } = data;
+  const { title, subtitle = "Select all that apply.", products, quantityLabel, confirmLabel = "Confirm" } = data;
   const secondaryCta = data.secondaryCta || { type: "none", label: "None of it" };
 
   const [selected, setSelected] = useState({});

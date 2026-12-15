@@ -2,6 +2,7 @@ import React from "react";
 import PT from "prop-types";
 import { MOCK_ORDER } from "./ListConfirmation.mockData";
 import { ContentType } from "../../../datamodel/Model";
+import { formatOrderDate } from "../../../../../utils/helper";
 import {
   ListCardShell,
   CardHeader,
@@ -45,7 +46,7 @@ export default function ListConfirmation({ content, addMessage }) {
     <ListCardShell data-testid="list-confirmation">
       <CardHeader>
         <CardHeaderTitle>Order No. {order.orderNumber}</CardHeaderTitle>
-        <CardHeaderSubtitle>Placed on: {order.orderDate}</CardHeaderSubtitle>
+        <CardHeaderSubtitle>Placed on: {formatOrderDate(order.orderDate)}</CardHeaderSubtitle>
       </CardHeader>
       <Divider />
       <ProductList>

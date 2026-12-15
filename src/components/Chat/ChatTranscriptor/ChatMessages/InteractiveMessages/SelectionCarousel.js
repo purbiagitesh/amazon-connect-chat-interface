@@ -151,10 +151,13 @@ const CardButton = styled(Button)`
   width: 100%;
   max-width: none;
   min-height: 36px;
-  padding: 10px 8px;
+  box-sizing: border-box;
+  white-space: normal;
+  overflow-wrap: anywhere;
   border-radius: 16px;
   border: none;
   ${({ theme }) => theme.typography.body};
+  padding: 10px 8px;
 `;
 
 const SecondaryCardButton = styled(CardButton)`
