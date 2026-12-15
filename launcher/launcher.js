@@ -367,7 +367,7 @@
       brand: brandInfo.config.title || '',
       brandName: brandInfo.config.brandName || "",
       userLoggedIn: customerLoggedIn,
-      customerId: String(utagData.CUSTOMER_ID || utagData.USER_ID),
+      customerId: String(utagData.CUSTOMER_ID || utagData.USER_ID || ''),
       email: email,
       firstName: customerName,
       lastName: lastName,
