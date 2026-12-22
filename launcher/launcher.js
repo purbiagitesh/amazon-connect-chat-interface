@@ -305,6 +305,22 @@
   var BRAND_ALIAS_MAP = {};
   var utagDataStore = null;
 
+  // Brands send locale in inconsistent casing/separator (en_us, en-us, EN-US,
+  // fr_ca, ...), but the contact flow only accepts it as "<lang>-<REGION>"
+  // casing (language lowercase, region uppercase) - normalize before it goes
+  // into the StartChatContact payload, keeping whichever separator ('-' or
+  // '_') the brand actually used rather than forcing one.
+  function normalizeLocaleCasing(locale) {
+    if (typeof locale !== 'string' || !locale.trim()) {
+      return locale;
+    }
+    var separator = locale.indexOf('_') !== -1 ? '_' : '-';
+    var parts = locale.split(/[-_]/);
+    var language = (parts[0] || '').toLowerCase();
+    var region = parts[1] ? parts[1].toUpperCase() : '';
+    return region ? (language + separator + region) : language;
+  }
+
   function waitForUtagData(onReady, onTimeout) {
     var waited = 0;
     var timer = setInterval(function () {
@@ -372,7 +388,7 @@
       firstName: customerName,
       lastName: lastName,
       region:utagData.region_code || 'NA',
-      language: utagData.locale || 'en-US',
+      language: normalizeLocaleCasing(utagData.locale) || 'en-US',
        country: utagData.country_code || 'United States', //Demo request to make this country
       Channel_type: 'Chat',
       isShopify: brandInfo.config.isShopify,

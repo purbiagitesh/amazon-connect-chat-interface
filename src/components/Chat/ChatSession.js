@@ -37,6 +37,13 @@ const AUTH_POLLING_SILENT_MESSAGE = "Customer has logged in";
 // still not authenticated - lets the flow move on (e.g. stop waiting, show
 // a fallback) instead of leaving the customer in limbo indefinitely.
 const AUTH_POLLING_TIMEOUT_SILENT_MESSAGE = "Customer has not logged in";
+// _authPollingStartedAt/_authPollingTimer are plain in-memory fields - a
+// full page navigation (e.g. the customer leaves for a separate login page
+// and comes back) destroys this ChatSession instance entirely, which would
+// otherwise silently abandon an in-progress 10-minute window. Persisting
+// the start time lets _resumePersistedAuthPolling continue counting from
+// the original start (never restarting it) once the widget reloads.
+const AUTH_POLLING_STORAGE_PREFIX = "ac_auth_polling_started_at_";
 
 // ─── Login-prompt nudge: "are you still there?" before the login ask ───
 // Before actually asking the customer to log in, the flow shows a guest/
@@ -50,6 +57,16 @@ const AUTH_POLLING_TIMEOUT_SILENT_MESSAGE = "Customer has not logged in";
 // polling flow above - no extra glue needed for that step).
 const AUTH_PROMPT_TIMER_TRIGGER_KEY = "start_15s_timer";
 const AUTH_PROMPT_TIMER_MS = 15 * 1000;
+// The bot/contact flow has been observed to send the same login-prompt
+// message twice in quick succession (~1-1.5s apart, each its own distinct
+// item carrying the trigger marker). Without this, each duplicate re-arms
+// a fresh 15s window (see _startAuthPromptTimer's own comment on why that's
+// otherwise correct), so back-to-back duplicates keep resetting the clock
+// and the real nudge can end up delayed indefinitely or fired more than
+// once. Any retrigger within this window of the previous one is treated as
+// a duplicate of the same prompt and ignored, letting the original timer
+// run to completion.
+const AUTH_PROMPT_TRIGGER_DEBOUNCE_MS = 3 * 1000;
 const AUTH_PROMPT_TIMEOUT_SILENT_MESSAGE = "15s_timeout";
 
 // ─── Agentic CX inactivity timer ───
@@ -341,6 +358,17 @@ class ChatSession {
   // See AUTH_PROMPT_TIMER_TRIGGER_KEY above - null whenever no prompt
   // nudge is currently pending.
   _authPromptTimer = null;
+  // See AUTH_PROMPT_TRIGGER_DEBOUNCE_MS above - timestamp of the last
+  // trigger that actually (re)armed _authPromptTimer; null once the window
+  // it started has completed or been cleared for an unrelated reason.
+  _lastAuthPromptTriggerAt = null;
+  // True from the moment AUTH_PROMPT_TIMER_TRIGGER_KEY is first seen until
+  // the customer is confirmed logged in or AUTH_POLLING_TIMEOUT_SILENT_MESSAGE
+  // is sent (both conclude via _stopAuthPolling, which resets this) - the
+  // bot is already waiting on its own up-to-10-minute login window during
+  // that whole stretch, so the global 90s/30s re-prompt rule is suppressed
+  // for it (see its branch in _handleIncomingData).
+  _isAwaitingLogin = false;
   // See INACTIVITY_TIMER_TRIGGER_KEY above - null whenever no inactivity
   // countdown is currently running.
   _inactivityTimer = null;
@@ -793,6 +821,7 @@ class ChatSession {
     });
     this.client.onConnectionEstablished(async () => {
       await this._loadLatestTranscript();
+      await this._resumePersistedAuthPolling();
     });
   }
 
@@ -948,7 +977,15 @@ class ChatSession {
             this._clearUploadWaitTimers();
             this._clearNuc04Timers();
             this._clearNuc05Timers();
-            this._startGlobalRepromptTimer(item);
+            // See _isAwaitingLogin above - the bot is already running its
+            // own up-to-10-minute login window (15s nudge + auth polling),
+            // so the global 90s/30s re-prompt rule sits out entirely until
+            // that concludes, rather than racing it.
+            if (this._isAwaitingLogin) {
+              this._clearGlobalTimers();
+            } else {
+              this._startGlobalRepromptTimer(item);
+            }
           }
         }
         if (modelUtils.isTypeMessageOrAttachment(type) && modelUtils.isParticipantAgentOrCustomer(participantRole)) {
@@ -1022,6 +1059,7 @@ class ChatSession {
     }
     this.logger && this.logger.info("Auth polling trigger received - polling for customer authentication.");
     this._authPollingStartedAt = Date.now();
+    this._persistAuthPollingStartedAt();
     this._authPollingTimer = setInterval(() => {
       this._pollCustomerAuthentication();
     }, AUTH_POLLING_INTERVAL_MS);
@@ -1041,6 +1079,82 @@ class ChatSession {
       this._authPollingTimer = null;
     }
     this._authPollingStartedAt = null;
+    this._clearPersistedAuthPollingStartedAt();
+    // Closes the login window opened in _checkForAuthPromptTimerTrigger -
+    // every path that concludes it (customer authenticated, polling timed
+    // out after AUTH_POLLING_MAX_DURATION_MS, or the session/chat ending
+    // outright) calls this, so it's the single place to reopen the global
+    // re-prompt rule back up.
+    this._isAwaitingLogin = false;
+  }
+
+  // See AUTH_POLLING_STORAGE_PREFIX above. Scoped by contactId, same as
+  // _silentMessageLockKey, so a resumed chat (same contactId) finds its own
+  // persisted start time and an unrelated new chat never collides with it.
+  _authPollingStorageKey() {
+    return `${AUTH_POLLING_STORAGE_PREFIX}${this.contactId}`;
+  }
+
+  _persistAuthPollingStartedAt() {
+    try {
+      window.localStorage.setItem(this._authPollingStorageKey(), String(this._authPollingStartedAt));
+    } catch (e) {
+      // localStorage unavailable (private browsing, disabled storage, ...)
+      // - polling still works for this page load, it just won't survive a
+      // full reload.
+    }
+  }
+
+  _clearPersistedAuthPollingStartedAt() {
+    try {
+      window.localStorage.removeItem(this._authPollingStorageKey());
+    } catch (e) {
+      // ignore - nothing to clean up if storage was never reachable
+    }
+  }
+
+  // Called once per connection-establish (see onConnectionEstablished) -
+  // restores an in-progress login-wait window across a full page reload
+  // (e.g. the customer navigates to a separate login page and logs in
+  // there). Without this, _authPollingStartedAt/_authPollingTimer being
+  // plain in-memory fields means a reload mid-window would silently
+  // abandon it: polling would neither resume nor time out, it would just
+  // stop. A same-page reconnect blip (not a real reload) is a harmless
+  // no-op here, since _authPollingTimer is already set in that case.
+  async _resumePersistedAuthPolling() {
+    if (this._authPollingTimer) {
+      return;
+    }
+    let startedAt;
+    try {
+      const raw = window.localStorage.getItem(this._authPollingStorageKey());
+      startedAt = raw ? parseInt(raw, 10) : null;
+    } catch (e) {
+      return;
+    }
+    if (!startedAt || Number.isNaN(startedAt)) {
+      return;
+    }
+    if (Date.now() - startedAt >= AUTH_POLLING_MAX_DURATION_MS) {
+      // Took longer than 10 minutes to log in and come back - conclude the
+      // window exactly as a same-page timeout would, rather than silently
+      // resuming a window that's already over.
+      this._clearPersistedAuthPollingStartedAt();
+      this._sendSilentMessageToBot(AUTH_POLLING_TIMEOUT_SILENT_MESSAGE, this._silentMessageLockKey("auth_poll_timeout"));
+      return;
+    }
+    this._isAwaitingLogin = true;
+    this._authPollingStartedAt = startedAt;
+    this._authPollingTimer = setInterval(() => {
+      this._pollCustomerAuthentication();
+    }, AUTH_POLLING_INTERVAL_MS);
+    if (typeof this._authPollingTimer.unref === "function") {
+      this._authPollingTimer.unref();
+    }
+    // Real time already passed while the page was away - check right away
+    // instead of waiting up to another AUTH_POLLING_INTERVAL_MS to find out
+    // the customer already logged in.
+    await this._pollCustomerAuthentication();
   }
 
   async _pollCustomerAuthentication() {
@@ -1070,12 +1184,29 @@ class ChatSession {
   // See AUTH_PROMPT_TIMER_TRIGGER_KEY above.
   _checkForAuthPromptTimerTrigger(item) {
     if (this._stripHiddenMarker(item, AUTH_PROMPT_TIMER_TRIGGER_KEY)) {
+      // Opens the login window - see _isAwaitingLogin above. Set on every
+      // occurrence (including debounced duplicates/re-prompts below), not
+      // just the first, so the window stays open for as long as the bot
+      // keeps nudging toward login.
+      this._isAwaitingLogin = true;
+      // See AUTH_PROMPT_TRIGGER_DEBOUNCE_MS above - the bot has been
+      // observed to send the same prompt twice in quick succession; treat
+      // a retrigger that close to the last one as that same duplicate
+      // rather than a fresh prompt, so it doesn't restart the clock.
+      const now = Date.now();
+      if (this._lastAuthPromptTriggerAt && now - this._lastAuthPromptTriggerAt < AUTH_PROMPT_TRIGGER_DEBOUNCE_MS) {
+        return;
+      }
       // item.id is the server-assigned message id carrying this
       // occurrence's trigger - every open tab sees the exact same id for
       // it, so it scopes the send-lock to THIS occurrence rather than the
       // whole session (see _startAuthPromptTimer's own comment for why
       // that distinction matters here).
       this._startAuthPromptTimer(item.id);
+      // Set after _startAuthPromptTimer, which clears this via
+      // _clearAuthPromptTimer() as part of its own re-arm - setting it
+      // before would have it immediately wiped back to null.
+      this._lastAuthPromptTriggerAt = now;
     }
   }
 
@@ -1120,6 +1251,10 @@ class ChatSession {
       clearTimeout(this._authPromptTimer);
       this._authPromptTimer = null;
     }
+    // Cleared because the nudge cycle is over (user responded, chat ended,
+    // etc.) - don't let a stale timestamp debounce away a later, unrelated
+    // prompt occurrence.
+    this._lastAuthPromptTriggerAt = null;
   }
 
   // ─── Agentic CX inactivity timer ───
