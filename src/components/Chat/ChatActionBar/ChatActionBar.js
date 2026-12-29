@@ -4,6 +4,7 @@ import styled from "styled-components";
 import PT from "prop-types";
 import {Button} from "connect-core";
 import {CONTACT_STATUS} from "connect-constants";
+import * as DOMPurify from "dompurify";
 
 export const ACTION_BAR_HEIGHT = "85px";
 
@@ -42,8 +43,11 @@ const ActionButton = styled(Button)`
   background: var(--ac-widget-footer-button-backgroundcolor, inherit);
 `;
 
+// Mitigates XSS: footerConfig is brand-integration config, not raw customer
+// input, but it's still an unsanitized dangerouslySetInnerHTML sink - same
+// DOMPurify pattern already used for interactive message fields in helper.js.
 function createMarkup(content) {
-  return {__html: content};
+  return {__html: DOMPurify.sanitize(content)};
 }
 
 export default class ChatActionBar extends React.Component {
