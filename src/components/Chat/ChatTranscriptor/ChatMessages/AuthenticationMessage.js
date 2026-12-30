@@ -69,7 +69,7 @@ const AuthenticationMessage = ({link, content}) => {
         event.preventDefault();
         if (!linksDisabled) {
             setAuthLinkVisited(true);
-            window.open(link, '_blank', `width=${AUTHENTICATION_POPUP_WIDTH},height=${AUTHENTICATION_POPUP_HEIGHT}`);
+            window.open(link, '_blank', `width=${AUTHENTICATION_POPUP_WIDTH},height=${AUTHENTICATION_POPUP_HEIGHT},noopener,noreferrer`);
         }
     };
 

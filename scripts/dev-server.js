@@ -94,17 +94,32 @@ function prepareBrand(brand, env) {
   });
 }
 
+const BASE_PATH = path.resolve(LOCAL_TESTING_DIR);
+
+// path.startsWith(basePath) is an incomplete traversal guard: a sibling
+// directory like "local-testing-evil" also starts with the "local-testing"
+// string, so it would wrongly pass. path.relative() gives the true
+// containment check - the result only stays inside basePath when it isn't
+// absolute and doesn't start with "..".
+function isInsideBasePath(candidate) {
+  const relative = path.relative(BASE_PATH, candidate);
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+}
+
 function resolveFilePath(urlPath) {
-  urlPath = decodeURIComponent(urlPath);
+  try {
+    urlPath = decodeURIComponent(urlPath);
+  } catch (err) {
+    return null;
+  }
 
   if (urlPath === '/' || urlPath === '') {
     urlPath = '/hostedWidget.html';
   }
 
-  let filePath = path.resolve(LOCAL_TESTING_DIR, `.${urlPath}`);
-  const basePath = path.resolve(LOCAL_TESTING_DIR);
+  const filePath = path.resolve(BASE_PATH, `.${urlPath}`);
 
-  if (!filePath.startsWith(basePath)) {
+  if (!isInsideBasePath(filePath)) {
     return null;
   }
 
@@ -114,7 +129,7 @@ function resolveFilePath(urlPath) {
 
   if (!path.extname(filePath)) {
     const htmlFilePath = `${filePath}.html`;
-    if (htmlFilePath.startsWith(basePath) && fs.existsSync(htmlFilePath)) {
+    if (isInsideBasePath(htmlFilePath) && fs.existsSync(htmlFilePath)) {
       return htmlFilePath;
     }
   }

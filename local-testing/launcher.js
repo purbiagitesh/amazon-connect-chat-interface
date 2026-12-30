@@ -305,6 +305,38 @@
   var BRAND_ALIAS_MAP = {};
   var utagDataStore = null;
 
+  // The brand website only has two tiers (staging + prod), but we test
+  // against several separate AWS lower environments. On the staging tier,
+  // ?acEnv=<dev|uat|stage> on the page URL picks which one to hit; a missing
+  // or unrecognized value falls back to "dev". This never applies to prod -
+  // prod is a fully separate instance and is resolved as today, ignoring
+  // acEnv entirely - nor to NOPROD, which is a dedicated feature-testing path.
+  var AC_ENV_VALUES = ['dev', 'uat', 'stage'];
+  var AC_ENV_DEFAULT = 'dev';
+  var AC_ENV_STORAGE_KEY = 'ac_env_override';
+
+  function getQueryParam(name) {
+    try {
+      return new URLSearchParams(window.location.search).get(name);
+    } catch (err) {
+      return null;
+    }
+  }
+
+  // Persisted in sessionStorage so the choice survives the brand site's full
+  // page navigations (e.g. staging -> login page -> back) without needing
+  // ?acEnv= on every single page.
+  function resolveAcEnvOverride() {
+    var value = getQueryParam('acEnv');
+    if (value) {
+      value = value.toLowerCase().trim();
+      try { window.sessionStorage.setItem(AC_ENV_STORAGE_KEY, value); } catch (err) { /* ignore */ }
+    } else {
+      try { value = window.sessionStorage.getItem(AC_ENV_STORAGE_KEY) || ''; } catch (err) { value = ''; }
+    }
+    return AC_ENV_VALUES.indexOf(value) !== -1 ? value : AC_ENV_DEFAULT;
+  }
+
   // Brands send locale in inconsistent casing/separator (en_us, en-us, EN-US,
   // fr_ca, ...), but the contact flow only accepts it as "<lang>-<REGION>"
   // casing (language lowercase, region uppercase) - normalize before it goes
@@ -347,7 +379,13 @@
     // ELC_ENV is the documented/official field (see WIDGET_INTEGRATION_GUIDE.md);
     // ut.env is kept as a fallback for any existing setup already using it.
     var rawEnv = (utagData.ELC_ENV || utagData['ut.env'] || '').toUpperCase().trim();
-    var env = ENV_MAP[rawEnv] || 'prod';
+    var env;
+    if (rawEnv === 'QA' || rawEnv === 'STAGE' || rawEnv === 'STAGING') {
+      // The brand's single lower-env tier - let ?acEnv= pick the AWS backend.
+      env = resolveAcEnvOverride();
+    } else {
+      env = ENV_MAP[rawEnv] || 'prod';
+    }
     return { brand: brand, env: env };
   }
 
@@ -527,8 +565,17 @@
 
   function loadChatInterfaceScript() {
     return new Promise(function (resolve, reject) {
+      var scriptUrl = absoluteUrl('./amazon-connect-chat-interface.js');
+      // Explicit allowlist check before the script-tag sink below: only ever
+      // load this sibling file from the exact origin launcher.js itself was
+      // loaded from, never anything else, regardless of how scriptUrl above
+      // was computed.
+      if (new URL(scriptUrl).origin !== new URL(LAUNCHER_BASE_URL).origin) {
+        reject(new Error('Refusing to load chat interface script from unexpected origin'));
+        return;
+      }
       var s = document.createElement('script');
-      s.src = absoluteUrl('./amazon-connect-chat-interface.js');
+      s.src = scriptUrl;
       s.async = true;
       s.onload = resolve;
       s.onerror = function () {

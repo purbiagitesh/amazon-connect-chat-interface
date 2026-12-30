@@ -51,7 +51,10 @@ function copyDirWithReplacements(src, dest, replacements) {
   }
 }
 
-// Validate brand name
+// Validate brand name. This existence check is a non-authoritative, fast
+// hint for interactive-mode UX only - it does NOT guard against a
+// check-then-create race, since the actual authoritative guard is the
+// atomic exclusive mkdirSync in main() below (see createBrandDirExclusive).
 function validateBrandName(name) {
   if (!name) {
     return 'Brand name is required';
@@ -71,6 +74,23 @@ function validateBrandName(name) {
   }
 
   return null;
+}
+
+// Atomically create the brand directory, failing if it already exists -
+// unlike fs.existsSync(...) followed by a separate mkdirSync({recursive:
+// true}) (which silently succeeds and would let a second/concurrent run
+// clobber or interleave writes into an existing brand folder), this is a
+// single syscall with no window between the check and the create.
+function createBrandDirExclusive(brandDir, brandName) {
+  try {
+    fs.mkdirSync(brandDir);
+  } catch (error) {
+    if (error.code === 'EEXIST') {
+      console.error(`❌ Brand "${brandName}" already exists`);
+      process.exit(1);
+    }
+    throw error;
+  }
 }
 
 // Create readline interface for interactive mode
@@ -163,13 +183,12 @@ Examples:
   const templateDir = path.join(__dirname, '..', 'brands', '_template');
   const brandDir = path.join(__dirname, '..', 'brands', brandConfig.name);
 
-  // Check template exists
-  if (!fs.existsSync(templateDir)) {
-    console.error('❌ Template folder not found. Please ensure brands/_template exists.');
-    process.exit(1);
-  }
-
   console.log(`\n📁 Creating brand: ${brandConfig.name}\n`);
+
+  // Atomically claim the brand folder - the sole authoritative guard
+  // against two runs (or a stale validateBrandName check) racing to create
+  // the same brand.
+  createBrandDirExclusive(brandDir, brandConfig.name);
 
   // Define replacements
   const replacements = {
@@ -178,19 +197,29 @@ Examples:
     'eu-west-2': brandConfig.region
   };
 
-  // Copy template with replacements
-  copyDirWithReplacements(templateDir, brandDir, replacements);
+  // Copy template with replacements. brandDir already exists (created
+  // exclusively above), so a missing/unreadable template is the only
+  // failure mode here - clean up the now-empty brand folder rather than
+  // leaving a half-created one behind.
+  try {
+    copyDirWithReplacements(templateDir, brandDir, replacements);
+  } catch (error) {
+    fs.rmSync(brandDir, {recursive: true, force: true});
+    if (error.code === 'ENOENT') {
+      console.error('❌ Template folder not found. Please ensure brands/_template exists.');
+      process.exit(1);
+    }
+    throw error;
+  }
 
   // Create assets folders
   fs.mkdirSync(path.join(brandDir, 'assets', 'fonts'), {recursive: true});
   fs.mkdirSync(path.join(brandDir, 'assets', 'images'), {recursive: true});
 
-  // Create placeholder logo
-  const logoPlaceholder = path.join(brandDir, 'assets', 'logo.png');
-  if (!fs.existsSync(logoPlaceholder)) {
-    // Create a simple placeholder file
-    fs.writeFileSync(path.join(brandDir, 'assets', '.gitkeep'), '');
-  }
+  // Placeholder so the (currently empty) assets folder is tracked by git
+  // until a real logo.png is added - brandDir was just created above, so
+  // there's nothing to check for first.
+  fs.writeFileSync(path.join(brandDir, 'assets', '.gitkeep'), '');
 
   console.log('  ✅ Created brand folder structure');
   console.log('  ✅ Created environment configs (dev, qa, prod)');

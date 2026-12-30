@@ -761,6 +761,15 @@ export const constructGuidesRendererUrl = (instanceAlias, rendererVersion) => {
     console.warn("[GuidesInChat] Unable to generate guides renderer url. Chat will not be able to render views");
     return '';
   }
+  // instanceAlias/rendererVersion are interpolated directly into a script src -
+  // restrict both to safe characters so this can only ever build a URL under
+  // *.my.connect.aws, never break out to an attacker-controlled host/path.
+  const SAFE_ALIAS = /^[a-zA-Z0-9-]+$/;
+  const SAFE_VERSION = /^[a-zA-Z0-9.-]+$/;
+  if (!SAFE_ALIAS.test(instanceAlias) || !SAFE_VERSION.test(rendererVersion)) {
+    console.warn("[GuidesInChat] Invalid instanceAlias/version - refusing to generate guides renderer url");
+    return '';
+  }
   const url = `https://${instanceAlias}.my.connect.aws/connectwidget/static/views/renderer/${rendererVersion}/index.js`;
   return url;
 }

@@ -1,87 +1,87 @@
 <!DOCTYPE html>
 <html>
 
-<head>
-  <title>Hosted Widget</title>
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
-</head>
+  <head>
+    <title>Hosted Widget</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
+  </head>
 
-<body>
-  <!-- TEST-ONLY: mocks the brand site's own login state + the
-       window.ElcAmazonConnect.getCustomerContext() API it exposes (see
-       launcher.js's getCustomerContext()/buildContactAttributes, and
-       ChatSession.js's auth-polling, which reads this same global
-       directly). Starts as a guest - click Login to flip
-       getCustomerContext() to return an authenticated customer; Logout
-       flips it back. Not part of the production script, and not something
-       any real brand page needs - they already have their own. -->
-  <div style="position:fixed;top:8px;left:8px;z-index:2147483647;font-family:sans-serif;font-size:12px;background:#fff;border:1px solid #ccc;border-radius:6px;padding:6px 8px;display:flex;gap:6px;align-items:center;">
-    <span id="test-auth-status">Guest</span>
-    <button type="button" id="test-login-btn">Login</button>
-    <button type="button" id="test-logout-btn">Logout</button>
-  </div>
+  <body>
+    <!-- TEST-ONLY: mocks the brand site's own login state + the
+        window.ElcAmazonConnect.getCustomerContext() API it exposes (see
+        launcher.js's getCustomerContext()/buildContactAttributes, and
+        ChatSession.js's auth-polling, which reads this same global
+        directly). Starts as a guest - click Login to flip
+        getCustomerContext() to return an authenticated customer; Logout
+        flips it back. Not part of the production script, and not something
+        any real brand page needs - they already have their own. -->
+    <div style="position:fixed;top:8px;left:8px;z-index:2147483647;font-family:sans-serif;font-size:12px;background:#fff;border:1px solid #ccc;border-radius:6px;padding:6px 8px;display:flex;gap:6px;align-items:center;">
+      <span id="test-auth-status">Guest</span>
+      <button type="button" id="test-login-btn">Login</button>
+      <button type="button" id="test-logout-btn">Logout</button>
+    </div>
 
-  <!-- Intentionally blank otherwise: this page represents an arbitrary
-       brand's real website, which has none of our markup/CSS on it. Every
-       DOM element the chat launcher needs (the button, its styles) is
-       created by launcher.js itself - see launcher/launcher.js. -->
+    <!-- Intentionally blank otherwise: this page represents an arbitrary
+        brand's real website, which has none of our markup/CSS on it. Every
+        DOM element the chat launcher needs (the button, its styles) is
+        created by launcher.js itself - see launcher/launcher.js. -->
 
-  <script>
-    // ─── TEST-ONLY: simulates Tealium's data layer ───
-    // Real brand sites set window.utag_data themselves via their Tealium
-    // tag; this stub exists purely so this local page has something for
-    // launcher.js to wait for. Not part of the production script - change
-    // brand/ELC_ENV here to test different brands locally.
-    window.utag_data = { brand: 'tomford', ELC_ENV: 'NOPROD',  'ut.env': 'NOPROD', locale: "en-us" };
+    <script>
+      // ─── TEST-ONLY: simulates Tealium's data layer ───
+      // Real brand sites set window.utag_data themselves via their Tealium
+      // tag; this stub exists purely so this local page has something for
+      // launcher.js to wait for. Not part of the production script - change
+      // brand/ELC_ENV here to test different brands locally.
+      window.utag_data = { brand: 'balmain', ELC_ENV: 'dev',  'ut.env': 'dev', locale: "en-us" };
 
-    // ─── TEST-ONLY: mock login state + getCustomerContext() ───
-    // Field names (authenticated/firstName/lastName/email) match what
-    // launcher.js's buildContactAttributes() and ChatSession.js's auth
-    // polling already expect from a real brand site - see both files'
-    // comments on window.ElcAmazonConnect.getCustomerContext().
-    var __testLoggedIn = false;
-    var __testCustomer = {
-      firstName: 'Gitesh',
-      lastName: 'Purbia',
-      email: 'velvet1@estee.com',
-      customerId: '232323',
-    };
+      // ─── TEST-ONLY: mock login state + getCustomerContext() ───
+      // Field names (authenticated/firstName/lastName/email) match what
+      // launcher.js's buildContactAttributes() and ChatSession.js's auth
+      // polling already expect from a real brand site - see both files'
+      // comments on window.ElcAmazonConnect.getCustomerContext().
+      var __testLoggedIn = false;
+      var __testCustomer = {
+        firstName: 'Gitesh',
+        lastName: 'Purbia',
+        email: 'toofaced@01.com',
+        customerId: '232323',
+      };
 
-    window.ElcAmazonConnect = window.ElcAmazonConnect || {};
-    window.ElcAmazonConnect.getCustomerContext = function () {
-      return Promise.resolve(
-        __testLoggedIn
-          ? Object.assign({authenticated: true}, __testCustomer)
-          : {authenticated: false}
-      );
-    };
+      window.ElcAmazonConnect = window.ElcAmazonConnect || {};
+      window.ElcAmazonConnect.getCustomerContext = function () {
+        return Promise.resolve(
+          __testLoggedIn
+            ? Object.assign({authenticated: true}, __testCustomer)
+            : {authenticated: false}
+        );
+      };
 
-    document.addEventListener('DOMContentLoaded', function () {
-      var statusEl = document.getElementById('test-auth-status');
-      function render() {
-        statusEl.textContent = __testLoggedIn ? 'Logged in: ' + __testCustomer.firstName : 'Guest';
-      }
-      document.getElementById('test-login-btn').addEventListener('click', function () {
-        __testLoggedIn = true;
+      document.addEventListener('DOMContentLoaded', function () {
+        var statusEl = document.getElementById('test-auth-status');
+        function render() {
+          statusEl.textContent = __testLoggedIn ? 'Logged in: ' + __testCustomer.firstName : 'Guest';
+        }
+        document.getElementById('test-login-btn').addEventListener('click', function () {
+          __testLoggedIn = true;
+          render();
+        });
+        document.getElementById('test-logout-btn').addEventListener('click', function () {
+          __testLoggedIn = false;
+          render();
+        });
         render();
       });
-      document.getElementById('test-logout-btn').addEventListener('click', function () {
-        __testLoggedIn = false;
-        render();
-      });
-      render();
-    });
-  </script>
+    </script>
 
-  <!-- The actual production artifact: this is the one script Tealium
-       injects on a brand's real site (see scripts/build.js, which copies
-       launcher/launcher.js to build/dist/launcher.js alongside
-       amazon-connect-chat-interface.js and brand-assets/). It loads
-       amazon-connect-chat-interface.js itself and mounts the chat panel
-       into a container it creates - nothing else on this page is required
-       for it to work. -->
-  <script src="./launcher.js"></script>
-</body>
+    <!-- The actual production artifact: this is the one script Tealium
+        injects on a brand's real site (see scripts/build.js, which copies
+        launcher/launcher.js to build/dist/launcher.js alongside
+        amazon-connect-chat-interface.js and brand-assets/). It loads
+        amazon-connect-chat-interface.js itself and mounts the chat panel
+        into a container it creates - nothing else on this page is required
+        for it to work. -->
+    <script src="./launcher.js"></script>
+  </body>
 
 </html>

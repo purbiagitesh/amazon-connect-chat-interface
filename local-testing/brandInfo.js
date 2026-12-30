@@ -86,7 +86,7 @@ window.__CHAT_BRAND_INFO__ = {
       "primary500": "#040A2B",
       "primary800": "#020411"
     },
-    "apiGatewayEndpoint": "https://sd7r0a30a5.execute-api.eu-west-2.amazonaws.com/test/startChat",
+    "apiGatewayEndpoint": "https://dfcvtx9sqh.execute-api.eu-west-2.amazonaws.com/dev/startChat",
     "instanceId": "9cda7725-37d6-4d3f-a4b5-77acfeb2879b",
     "contactFlowId": "e04fb45a-e292-4150-995a-f08b88c86965",
     "region": "eu-west-2"
